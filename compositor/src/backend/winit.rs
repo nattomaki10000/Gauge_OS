@@ -45,7 +45,7 @@ pub fn init_winit(
     );
     output.set_preferred(mode);
 
-    state.space.map_output(&output, (0, 0));
+    state.map_output(&output);
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
@@ -63,6 +63,8 @@ pub fn init_winit(
                         None,
                         None,
                     );
+                    // Tiling/fullscreen geometry follows the output.
+                    state.apply_all_layouts();
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
@@ -82,7 +84,7 @@ pub fn init_winit(
                             &mut framebuffer,
                             1.0,
                             0,
-                            [&state.space],
+                            [state.space()],
                             &[],
                             &mut damage_tracker,
                             [0.1, 0.1, 0.1, 1.0],
@@ -91,7 +93,7 @@ pub fn init_winit(
                     }
                     backend.submit(Some(&[damage])).unwrap();
 
-                    state.space.elements().for_each(|window| {
+                    state.space().elements().for_each(|window| {
                         window.send_frame(
                             &output,
                             state.start_time.elapsed(),
@@ -100,8 +102,7 @@ pub fn init_winit(
                         )
                     });
 
-                    state.space.refresh();
-                    state.popups.cleanup();
+                    state.refresh();
                     let _ = state.display_handle.flush_clients();
 
                     // Ask for redraw to schedule new frame.

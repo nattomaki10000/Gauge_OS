@@ -7,7 +7,6 @@ use smithay::{
         keyboard::{FilterResult, Keysym, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::SERIAL_COUNTER,
 };
 
@@ -24,6 +23,7 @@ impl Compositor {
                 // Take the suppressed-keys list out so the filter closure can
                 // mutate it while `self` is borrowed by `input`.
                 let mut suppressed_keys = std::mem::take(&mut self.suppressed_keys);
+                let layout_cycle_key = self.config.layout_cycle_key;
 
                 let action = self
                     .seat
@@ -37,16 +37,25 @@ impl Compositor {
                         time,
                         |_, modifiers, handle| {
                             let keysym = handle.modified_sym();
+                            // Base keysym (Shift not applied), so
+                            // Super+Shift+1 is seen as "1", not "!".
+                            let raw_keysym =
+                                handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
                             if key_state == KeyState::Pressed {
-                                match process_keybind(*modifiers, keysym) {
+                                match process_keybind(
+                                    *modifiers,
+                                    keysym,
+                                    raw_keysym,
+                                    layout_cycle_key,
+                                ) {
                                     Some(action) => {
-                                        suppressed_keys.push(keysym);
+                                        suppressed_keys.push(raw_keysym);
                                         FilterResult::Intercept(action)
                                     }
                                     None => FilterResult::Forward,
                                 }
-                            } else if suppressed_keys.contains(&keysym) {
-                                suppressed_keys.retain(|k| *k != keysym);
+                            } else if suppressed_keys.contains(&raw_keysym) {
+                                suppressed_keys.retain(|k| *k != raw_keysym);
                                 FilterResult::Intercept(KeyAction::None)
                             } else {
                                 FilterResult::Forward
@@ -63,6 +72,11 @@ impl Compositor {
                     KeyAction::SpawnTerminal => {
                         crate::spawn_terminal(self.config.terminal.as_deref())
                     }
+                    KeyAction::SwitchWorkspace(index) => self.switch_workspace(index),
+                    KeyAction::MoveWindowToWorkspace(index) => {
+                        self.move_focused_to_workspace(index)
+                    }
+                    KeyAction::CycleLayout => self.cycle_layout(),
                     KeyAction::VtSwitch(vt) => {
                         // Only meaningful on the udev backend; nested runs
                         // have no session and ignore this.
@@ -74,10 +88,10 @@ impl Compositor {
             }
             InputEvent::PointerMotion { event, .. } => {
                 // Relative motion (libinput mice on the udev backend).
-                let Some(output) = self.space.outputs().next() else {
+                let Some(output) = self.space().outputs().next() else {
                     return;
                 };
-                let output_geo = self.space.output_geometry(output).unwrap();
+                let output_geo = self.space().output_geometry(output).unwrap();
 
                 let pointer = self.seat.get_pointer().unwrap();
                 let mut pos = pointer.current_location() + event.delta();
@@ -105,11 +119,11 @@ impl Compositor {
                 pointer.frame(self);
             }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let Some(output) = self.space.outputs().next() else {
+                let Some(output) = self.space().outputs().next() else {
                     return;
                 };
 
-                let output_geo = self.space.output_geometry(output).unwrap();
+                let output_geo = self.space().output_geometry(output).unwrap();
 
                 let pos = event.position_transformed(output_geo.size) + output_geo.loc.to_f64();
 
@@ -132,7 +146,6 @@ impl Compositor {
             }
             InputEvent::PointerButton { event, .. } => {
                 let pointer = self.seat.get_pointer().unwrap();
-                let keyboard = self.seat.get_keyboard().unwrap();
 
                 let serial = SERIAL_COUNTER.next_serial();
 
@@ -141,27 +154,15 @@ impl Compositor {
                 let button_state = event.state();
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-                    if let Some((window, _loc)) = self
-                        .space
+                    // Only the current 番線 is hit-tested.
+                    let clicked = self
+                        .space()
                         .element_under(pointer.current_location())
-                        .map(|(w, l)| (w.clone(), l))
-                    {
-                        self.space.raise_element(&window, true);
-                        keyboard.set_focus(
-                            self,
-                            Some(window.toplevel().unwrap().wl_surface().clone()),
-                            serial,
-                        );
-                        self.space.elements().for_each(|window| {
-                            window.toplevel().unwrap().send_pending_configure();
-                        });
-                    } else {
-                        self.space.elements().for_each(|window| {
-                            window.set_activated(false);
-                            window.toplevel().unwrap().send_pending_configure();
-                        });
-                        keyboard.set_focus(self, Option::<WlSurface>::None, serial);
+                        .map(|(w, _loc)| w.clone());
+                    if let Some(window) = &clicked {
+                        self.space_mut().raise_element(window, true);
                     }
+                    self.focus_window(clicked);
                 };
 
                 pointer.button(
@@ -226,28 +227,119 @@ enum KeyAction {
     Quit,
     SpawnTerminal,
     VtSwitch(i32),
+    /// 転線: switch to workspace (0-based index).
+    SwitchWorkspace(usize),
+    /// 入換: move focused window to workspace (0-based index).
+    MoveWindowToWorkspace(usize),
+    /// Cycle current workspace layout （普通→編成→特急）.
+    CycleLayout,
 }
 
 /// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
 const XF86_SWITCH_VT_1: u32 = 0x1008_FE01;
 const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
 
-/// Compositor keybinds (deliberately minimal for now):
+/// Compositor keybinds:
 ///
 /// - `Super+Return` — launch a terminal
 /// - `Super+Shift+Q` — quit the compositor
+/// - `Super+1..9` — 転線 (switch 番線/workspace)
+/// - `Super+Shift+1..9` — 入換 (move focused window to that 番線)
+/// - `Super+T` — cycle layout 普通→編成→特急 (if `layout_cycle_key`)
 /// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
 ///   produced by xkb when Ctrl+Alt+F<n> is pressed)
-fn process_keybind(modifiers: ModifiersState, keysym: Keysym) -> Option<KeyAction> {
+///
+/// `raw_keysym` is the base keysym without Shift, used for digits and T
+/// so Super+Shift+1 is recognized as "1" rather than "!".
+fn process_keybind(
+    modifiers: ModifiersState,
+    keysym: Keysym,
+    raw_keysym: Keysym,
+    layout_cycle_key: bool,
+) -> Option<KeyAction> {
     if modifiers.logo && keysym == Keysym::Return {
         Some(KeyAction::SpawnTerminal)
     } else if modifiers.logo && modifiers.shift && keysym == Keysym::Q {
         Some(KeyAction::Quit)
+    } else if modifiers.logo && (b'0' as u32..=b'9' as u32).contains(&raw_keysym.raw()) {
+        // 1..9 -> 1..9番線, 0 -> 10番線 (for workspaces > 9).
+        let index = if raw_keysym.raw() == b'0' as u32 {
+            9
+        } else {
+            (raw_keysym.raw() - b'1' as u32) as usize
+        };
+        if modifiers.shift {
+            Some(KeyAction::MoveWindowToWorkspace(index))
+        } else {
+            Some(KeyAction::SwitchWorkspace(index))
+        }
+    } else if layout_cycle_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::t {
+        Some(KeyAction::CycleLayout)
     } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch(
             (keysym.raw() - XF86_SWITCH_VT_1 + 1) as i32,
         ))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mods(logo: bool, shift: bool) -> ModifiersState {
+        ModifiersState {
+            logo,
+            shift,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn workspace_digits() {
+        // Super+3 -> 3番線 (index 2)
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::_3, Keysym::_3, true),
+            Some(KeyAction::SwitchWorkspace(2))
+        );
+        // Super+Shift+3: modified sym is "#" on many layouts, raw is "3".
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::numbersign, Keysym::_3, true),
+            Some(KeyAction::MoveWindowToWorkspace(2))
+        );
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::_0, Keysym::_0, true),
+            Some(KeyAction::SwitchWorkspace(9))
+        );
+        // Without Super, digits go to the client.
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::_3, Keysym::_3, true),
+            None
+        );
+    }
+
+    #[test]
+    fn layout_cycle_key_can_be_disabled() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, true),
+            Some(KeyAction::CycleLayout)
+        );
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, false),
+            None
+        );
+    }
+
+    #[test]
+    fn existing_binds_still_work() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::Return, Keysym::Return, true),
+            Some(KeyAction::SpawnTerminal)
+        );
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::Q, Keysym::q, true),
+            Some(KeyAction::Quit)
+        );
     }
 }

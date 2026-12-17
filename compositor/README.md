@@ -14,7 +14,9 @@
 Smithay のサンプルコンポジタ **smallvil** と **anvil**（MIT、
 `LICENSE-smithay.txt` 参照）を土台にした骨格。Phase 0（winit ネスト）は
 QEMU VM の sway 内で foot 表示まで実地確認済み。Phase 1 の第一歩として
-udev/DRM バックエンドを実装した（VM での TTY 直接起動の実地確認はこれから）。
+udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示・キー入力・
+カーソル正常まで実地確認済み。続いて番線（ワークスペース）と
+混在レイアウトの基礎を実装した（VM 実地確認はこれから）。
 
 できること:
 
@@ -35,17 +37,40 @@ udev/DRM バックエンドを実装した（VM での TTY 直接起動の実地
 - クリップボード／D&D（data-device）、ポップアップ
 - `Super+Return`: ターミナル起動（設定 `terminal` → `$TERMINAL` → foot → weston-terminal）
 - `Super+Shift+Q`: コンポジタ終了（udev では TTY に戻る）
+- **番線（ワークスペース）**: デフォルト9番線（設定 `workspaces = N`、
+  1..=16 にクランプ）。表示・入力対象は現在の番線のウィンドウのみ
+  - `Super+1`..`Super+9`（`Super+0` は10番線）: 転線（番線切替）。
+    切替先で最後にフォーカスしていたウィンドウへフォーカス
+  - `Super+Shift+1`..`Super+Shift+9`: 入換（フォーカス中ウィンドウを
+    その番線へ移動。表示は現在の番線のまま）
+  - 新規ウィンドウは現在の番線に開く
+- **混在レイアウト**: 番線ごとに `LayoutMode` を持ち、初期値は設定
+  `default_layout`。`Super+T` で現在の番線を
+  普通（フローティング）→ 編成（タイル）→ 特急（全画面）→ 普通 と循環
+  （設定 `layout_cycle_key = false` で無効化できる）
+  - 編成（タイル）: ウィンドウを出力全体に隙間なく等分割配置
+    （行分割、縦横はウィンドウ数とアスペクトで決定）。
+    開閉・入換・モード切替で再配置。タイル中はドラッグ移動・
+    リサイズ要求を無視する（普通に戻せば自由に動かせる）
+  - 特急（全画面）: フォーカス中ウィンドウ（無ければ最前面）を
+    出力全体に表示し xdg-shell の fullscreen 状態を通知。他は隠す。
+    クライアントからの fullscreen 要求でもその番線が特急になる
+  - 普通へ戻ると、タイル／全画面前の位置・サイズに復帰する
+    （タイル中に開いたウィンドウはタイル時のサイズが初期値）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
-  （`auto` / `winit` / `udev`）を読む。ファイルが無くてもデフォルトで動く
+  （`auto` / `winit` / `udev`）、`workspaces`（番線数、デフォルト9）、
+  `layout_cycle_key`（Super+T の有効/無効、デフォルト有効）を読む。
+  ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
-まだ無いもの: ワークスペース（番線）、タイル配置、複数出力・ホットプラグ
-再構成、layer-shell（バー等のシェル接続）、日本語入力（fcitx5）、
-linux-dmabuf（クライアントは shm 経路）、XWayland、
-セッションファイル／greetd 統合。
+まだ無いもの: 複数出力・ホットプラグ再構成、layer-shell（バー等の
+シェル接続）、日本語入力（fcitx5）、linux-dmabuf（クライアントは
+shm 経路）、XWayland、セッションファイル／greetd 統合。
+番線表示（発車標バー）はシェル側の仕事で、現状はキー操作と
+ログ（`gauge-comp: 2番線 (tiling)` 等）でのみ確認できる。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -197,6 +222,29 @@ sway の中のターミナルで:
 - VirtualBox で描画が黒画面・クラッシュする場合は `LIBGL_ALWAYS_SOFTWARE=1` を
   付けてソフトウェア描画に落とす（詳細は VM-SETUP.md）
 
+### 番線・混在レイアウトを試す
+
+TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super キーが
+ホスト側に取られる場合があるので、TTY 直接起動が確実）:
+
+1. `Super+Return` を2回押して foot を2つ開く
+2. `Super+T` で編成（タイル）: 2つが左右に隙間なく並ぶはず。
+   もう1つ開くと再配置される。タイル中はドラッグで動かない
+3. `Super+T` で特急（全画面）: フォーカス中の foot だけが画面全体に
+4. `Super+T` で普通に戻る: 元の位置・サイズに復帰するはず
+5. `Super+2` で2番線へ転線: 空の画面になる。`Super+Return` で foot を開く
+6. `Super+1` で1番線へ戻る: 元のウィンドウが表示され、フォーカスも戻る
+7. `Super+Shift+2` でフォーカス中ウィンドウを2番線へ入換:
+   表示は1番線のまま、そのウィンドウだけ消える。`Super+2` で確認
+
+設定例（`~/.config/gauge/config.toml`）:
+
+```toml
+workspaces = 4
+default_layout = "tiling"
+layout_cycle_key = true
+```
+
 ## 確認済み／未確認
 
 確認済み:
@@ -204,8 +252,12 @@ sway の中のターミナルで:
 - Phase 0: 西村さんの QEMU VM（virtio-gpu、Ubuntu Server 24.04）で sway 内に
   ネスト起動し、foot 表示を実地確認済み（2026-12-17。実行時に
   `libwayland-egl1` が必要だった）
+- udev/DRM バックエンド: 西村さんの QEMU VM で TTY 直接起動し、
+  foot 表示・キー入力・ウィンドウ表示・ソフトウェアカーソルの向き正常を
+  実地確認済み（2026-12-17。VT 切替はホスト側にキーが取られるため未確認）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
-  `cargo check` / `cargo clippy -- -D warnings` / `cargo test`（6件）/
+  `cargo check` / `cargo clippy -- -D warnings` / `cargo test`（16件:
+  番線数クランプ、レイアウト循環、キー割当、タイル分割の隙間なし等）/
   `cargo build --release` すべて成功（警告なし、release 約13MB）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
@@ -214,20 +266,22 @@ sway の中のターミナルで:
 
 未確認（VM実地確認が必要）:
 
-- **udev/DRM バックエンドの実描画・入力**: TTY直接起動、foot表示と入力、
-  Super+Return / Super+Shift+Q、VT切替で固まらないこと、
-  ソフトウェアカーソルの向き、マウス（相対移動）・キーボード
-- libseat が logind バックエンドでそのまま使えるか（seatd 追加が要るか）
+- **番線・混在レイアウトの実描画・入力**: Super+1..9 転線とフォーカス復帰、
+  Super+Shift+1..9 入換、Super+T の普通→編成→特急→普通の循環と
+  ジオメトリ復帰、タイル配置の見た目、全画面表示と他ウィンドウの非表示、
+  隠れた番線のウィンドウへ入力が行かないこと（両バックエンド）
+- VT切替で固まらないこと（ホスト側にキーが取られる場合は
+  virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
 - 実機GPU（Intel/AMD/NVIDIA）での動作。VM確認済みと実機未確認は分けて記録する
 
 ## 次のステップ
 
-1. VMで TTY 直接起動（udev/DRM）を確認する（手順は VM-CHECKLIST.md）
-2. ワークスペース（番線）とレイアウト混在（`LayoutMode` を番線ごとの状態に）
-3. layer-shell 対応と `gauge-shell`（発車標バー／ランチャー、別プロセス）
-4. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
-5. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+1. VMで番線・混在レイアウトを確認する（下記「VMで試す」参照）
+2. layer-shell 対応と `gauge-shell`（発車標バー／ランチャー、別プロセス。
+   番線表示はここで付く）
+3. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
+4. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
    （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
 
 ## ライセンス

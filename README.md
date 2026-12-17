@@ -12,6 +12,7 @@
 
 - [DESIGN.md](DESIGN.md) — 設計と技術選定、フェーズ計画
 - [CONCEPT.md](CONCEPT.md) — 鉄道コンセプトと命名対応表（番線・車両・発車標…）
+- [STATUS.md](STATUS.md) — 進捗（フェーズ・確認済み／未確認）
 - [VM-SETUP.md](VM-SETUP.md) — 動作確認VMの作り方（QEMU推奨、VirtualBox代替）
 - [compositor/README.md](compositor/README.md) — コンポジタのビルドと試し方
 
@@ -20,7 +21,10 @@
 Phase 0 スパイク完了（QEMU VMのsway内でネスト実行し、foot表示を実地確認済み）。
 Phase 1 として、TTYから直接起動する udev/DRM バックエンド
 （DRM/KMS + GBM/EGL + libinput + libseat、単一出力、ソフトウェアカーソル）を
-実装した。VMでのTTY直接起動の実地確認はこれから。
+実装し、VMでのTTY直接起動・foot表示・キー入力・カーソル正常を実地確認済み。
+続いて番線（ワークスペース）と混在レイアウト
+（番線ごとに普通／編成／特急を Super+T で切替）を実装した。
+進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
 アーティファクトとして配布する。

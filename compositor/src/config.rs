@@ -15,6 +15,8 @@
 //! terminal = "foot"          # terminal launched by Super+Return
 //! default_layout = "floating" # "floating" | "tiling" | "fullscreen"
 //! backend = "auto"           # "auto" | "winit" | "udev"
+//! workspaces = 9             # 番線の数 (1..=16 にクランプ)
+//! layout_cycle_key = true    # Super+T でレイアウト循環切替を有効にするか
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -23,8 +25,8 @@
 
 use std::path::PathBuf;
 
-/// How windows on a workspace are arranged. Per-workspace/per-window in the
-/// full design; currently only the configured default is carried.
+/// How windows on a workspace （番線） are arranged. Each workspace carries
+/// its own mode; `default_layout` in the config is the initial value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LayoutMode {
     /// 普通: free-floating windows.
@@ -45,6 +47,34 @@ impl LayoutMode {
             _ => None,
         }
     }
+
+    /// Next mode in the Super+T cycle:
+    /// Floating （普通） → Tiling （編成） → Fullscreen （特急） → Floating.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Floating => Self::Tiling,
+            Self::Tiling => Self::Fullscreen,
+            Self::Fullscreen => Self::Floating,
+        }
+    }
+
+    /// Config / log name of the mode.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Floating => "floating",
+            Self::Tiling => "tiling",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
+}
+
+/// Default number of workspaces （番線）.
+pub const DEFAULT_WORKSPACES: usize = 9;
+/// Workspace count is clamped to this range.
+pub const MAX_WORKSPACES: usize = 16;
+
+pub fn clamp_workspaces(n: usize) -> usize {
+    n.clamp(1, MAX_WORKSPACES)
 }
 
 /// Which display/input backend to run.
@@ -73,7 +103,7 @@ impl BackendChoice {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Config {
     /// Terminal command for Super+Return. `None` = $TERMINAL, then foot,
     /// then weston-terminal.
@@ -82,6 +112,22 @@ pub struct Config {
     pub default_layout: LayoutMode,
     /// Backend selection; the `--backend` CLI flag overrides this.
     pub backend: BackendChoice,
+    /// Number of workspaces （番線）, clamped to 1..=16.
+    pub workspaces: usize,
+    /// Whether Super+T cycles the current workspace's layout mode.
+    pub layout_cycle_key: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            terminal: None,
+            default_layout: LayoutMode::default(),
+            backend: BackendChoice::default(),
+            workspaces: DEFAULT_WORKSPACES,
+            layout_cycle_key: true,
+        }
+    }
 }
 
 impl Config {
@@ -127,6 +173,16 @@ impl Config {
                         self.backend = backend;
                     }
                 }
+                "workspaces" => {
+                    if let Ok(n) = value.parse::<usize>() {
+                        self.workspaces = clamp_workspaces(n);
+                    }
+                }
+                "layout_cycle_key" => match value {
+                    "true" => self.layout_cycle_key = true,
+                    "false" => self.layout_cycle_key = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -151,6 +207,8 @@ mod tests {
         assert_eq!(config.backend, BackendChoice::Auto);
         assert_eq!(config.default_layout, LayoutMode::Floating);
         assert!(config.terminal.is_none());
+        assert_eq!(config.workspaces, DEFAULT_WORKSPACES);
+        assert!(config.layout_cycle_key);
     }
 
     #[test]
@@ -161,11 +219,34 @@ mod tests {
              default_layout = \"tiling\" # comment\n\
              backend = \"udev\"\n\
              unknown_key = \"whatever\"\n\
-             backend = \"bogus\"\n",
+             backend = \"bogus\"\n\
+             workspaces = 4\n\
+             layout_cycle_key = false\n",
         );
         assert_eq!(config.terminal.as_deref(), Some("foot"));
         assert_eq!(config.default_layout, LayoutMode::Tiling);
         // The invalid later value must not clobber the valid one.
         assert_eq!(config.backend, BackendChoice::Udev);
+        assert_eq!(config.workspaces, 4);
+        assert!(!config.layout_cycle_key);
+    }
+
+    #[test]
+    fn workspaces_are_clamped() {
+        assert_eq!(clamp_workspaces(0), 1);
+        assert_eq!(clamp_workspaces(9), 9);
+        assert_eq!(clamp_workspaces(100), MAX_WORKSPACES);
+        let mut config = Config::default();
+        config.parse("workspaces = 0\n");
+        assert_eq!(config.workspaces, 1);
+        config.parse("workspaces = not-a-number\n");
+        assert_eq!(config.workspaces, 1);
+    }
+
+    #[test]
+    fn layout_mode_cycles() {
+        assert_eq!(LayoutMode::Floating.next(), LayoutMode::Tiling);
+        assert_eq!(LayoutMode::Tiling.next(), LayoutMode::Fullscreen);
+        assert_eq!(LayoutMode::Fullscreen.next(), LayoutMode::Floating);
     }
 }

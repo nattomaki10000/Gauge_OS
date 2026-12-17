@@ -3,6 +3,7 @@ use std::{ffi::OsString, sync::Arc};
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState, keyboard::Keysym, pointer::CursorImageStatus},
+    output::Output,
     reexports::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, generic::Generic,
@@ -13,7 +14,7 @@ use smithay::{
             protocol::wl_surface::WlSurface,
         },
     },
-    utils::{Logical, Point},
+    utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
@@ -24,13 +25,21 @@ use smithay::{
     },
 };
 
+use crate::{
+    config::LayoutMode,
+    workspace::{Workspace, surface_of},
+};
+
 pub struct Compositor {
     pub config: crate::config::Config,
     pub start_time: std::time::Instant,
     pub socket_name: OsString,
     pub display_handle: DisplayHandle,
 
-    pub space: Space<Window>,
+    /// Workspaces （番線）. Only `workspaces[current_workspace]` is
+    /// rendered and receives input.
+    pub workspaces: Vec<Workspace>,
+    pub current_workspace: usize,
     pub loop_signal: LoopSignal,
     pub loop_handle: LoopHandle<'static, Compositor>,
 
@@ -53,7 +62,8 @@ pub struct Compositor {
     pub seat: Seat<Self>,
 
     /// Keys whose press triggered a compositor keybind; their release is
-    /// not forwarded to clients either.
+    /// not forwarded to clients either. Stored as base (unmodified)
+    /// keysyms so releasing Shift before the digit still matches.
     pub suppressed_keys: Vec<Keysym>,
 }
 
@@ -91,11 +101,11 @@ impl Compositor {
         // Here we assume that there is always pointer plugged in
         seat.add_pointer();
 
-        // A space represents a two-dimensional plane. Windows and Outputs can be mapped onto it.
-        //
-        // Windows get a position and stacking order through mapping.
-        // Outputs become views of a part of the Space and can be rendered via Space::render_output.
-        let space = Space::default();
+        let config = crate::config::Config::load();
+        // 番線: each workspace starts in the configured default layout.
+        let workspaces = (0..config.workspaces)
+            .map(|_| Workspace::new(config.default_layout))
+            .collect();
 
         // Setup a wayland socket that will be used to accept clients
         let socket_name = Self::init_wayland_listener(display, event_loop);
@@ -105,11 +115,12 @@ impl Compositor {
         let loop_handle = event_loop.handle();
 
         Self {
-            config: crate::config::Config::load(),
+            config,
             start_time,
             display_handle: dh,
 
-            space,
+            workspaces,
+            current_workspace: 0,
             loop_signal,
             loop_handle,
             cursor_status: CursorImageStatus::default_named(),
@@ -170,17 +181,221 @@ impl Compositor {
         socket_name
     }
 
+    /// The current workspace （番線）.
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspaces[self.current_workspace]
+    }
+
+    pub fn workspace_mut(&mut self) -> &mut Workspace {
+        &mut self.workspaces[self.current_workspace]
+    }
+
+    /// The current workspace's space: the only one rendered and
+    /// hit-tested.
+    pub fn space(&self) -> &Space<Window> {
+        &self.workspace().space
+    }
+
+    pub fn space_mut(&mut self) -> &mut Space<Window> {
+        &mut self.workspace_mut().space
+    }
+
+    /// Map an output into every workspace so each 番線 can arrange and
+    /// render against it when it becomes current.
+    pub fn map_output(&mut self, output: &Output) {
+        for workspace in &mut self.workspaces {
+            workspace.space.map_output(output, (0, 0));
+            workspace.apply_layout();
+        }
+    }
+
+    /// Re-arrange every workspace (e.g. after an output resize).
+    pub fn apply_all_layouts(&mut self) {
+        for workspace in &mut self.workspaces {
+            workspace.apply_layout();
+        }
+    }
+
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space
+        self.space()
             .element_under(pos)
             .and_then(|(window, location)| {
                 window
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
+    }
+
+    /// Find a window on any workspace (for commits/popups, which can
+    /// arrive for hidden windows too).
+    pub fn find_window(&self, surface: &WlSurface) -> Option<Window> {
+        self.workspaces.iter().find_map(|ws| ws.window(surface))
+    }
+
+    pub fn workspace_index_of(&self, surface: &WlSurface) -> Option<usize> {
+        self.workspaces.iter().position(|ws| ws.contains(surface))
+    }
+
+    /// The window with keyboard focus, if it is on the current 番線.
+    pub fn focused_window(&self) -> Option<Window> {
+        let focus = self.seat.get_keyboard()?.current_focus()?;
+        self.workspace().window(&focus)
+    }
+
+    /// Focus a window on the current workspace (or clear focus).
+    /// Updates activated states and the workspace's last-focused memory.
+    pub fn focus_window(&mut self, window: Option<Window>) {
+        let focus_surface = window.as_ref().map(surface_of);
+        for candidate in &self.workspace().windows {
+            candidate.set_activated(Some(surface_of(candidate)) == focus_surface);
+            candidate.toplevel().unwrap().send_pending_configure();
+        }
+        if let Some(surface) = &focus_surface {
+            self.workspace_mut().last_focused = Some(surface.clone());
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            let serial = SERIAL_COUNTER.next_serial();
+            keyboard.set_focus(self, focus_surface, serial);
+        }
+    }
+
+    /// Recompute pointer focus from the current pointer location, so a
+    /// 番線 switch does not leave input going to a hidden window.
+    pub fn refresh_pointer_focus(&mut self) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let location = pointer.current_location();
+        let under = self.surface_under(location);
+        let serial = SERIAL_COUNTER.next_serial();
+        pointer.motion(
+            self,
+            under,
+            &smithay::input::pointer::MotionEvent {
+                location,
+                serial,
+                time: smithay::backend::input::InputTime::now(),
+            },
+        );
+        pointer.frame(self);
+    }
+
+    /// A new toplevel appeared: put it on the current 番線 and focus it
+    /// (so the initial terminal accepts typing immediately).
+    pub fn add_window(&mut self, window: Window) {
+        self.workspace_mut().add_window(window.clone());
+        self.focus_window(Some(window));
+    }
+
+    /// 転線: switch to workspace `index` (0-based). Focus goes to the
+    /// window last focused there, or nowhere if it is empty.
+    pub fn switch_workspace(&mut self, index: usize) {
+        if index >= self.workspaces.len() || index == self.current_workspace {
+            return;
+        }
+        // Deactivate the window we are leaving.
+        if let Some(window) = self.focused_window() {
+            window.set_activated(false);
+            window.toplevel().unwrap().send_pending_configure();
+        }
+        self.current_workspace = index;
+        self.workspace_mut().apply_layout();
+        let target = self
+            .workspace()
+            .last_focused
+            .clone()
+            .and_then(|surface| self.workspace().window(&surface))
+            // In fullscreen mode only the target is visible; focus it.
+            .filter(|window| self.space().element_location(window).is_some())
+            .or_else(|| {
+                // Fall back to the topmost visible window.
+                self.space().elements().last().cloned()
+            });
+        self.focus_window(target);
+        self.refresh_pointer_focus();
+        eprintln!(
+            "gauge-comp: {}番線 ({})",
+            index + 1,
+            self.workspace().layout.name()
+        );
+    }
+
+    /// 入換: move the focused window to workspace `index`, staying on
+    /// the current 番線. Focus falls back to another visible window.
+    pub fn move_focused_to_workspace(&mut self, index: usize) {
+        if index >= self.workspaces.len() || index == self.current_workspace {
+            return;
+        }
+        let Some(window) = self.focused_window() else {
+            return;
+        };
+        let surface = surface_of(&window);
+        let saved = self.workspace_mut().take_saved_geometry(&surface);
+        self.workspace_mut().remove_window(&surface);
+        if let Some(geo) = saved {
+            self.workspaces[index].set_saved_geometry(surface.clone(), geo);
+        }
+        self.workspaces[index].add_window(window);
+        self.workspaces[index].last_focused = Some(surface);
+        // Focus the topmost remaining visible window, if any.
+        let fallback = self.space().elements().last().cloned();
+        self.focus_window(fallback);
+        self.refresh_pointer_focus();
+        eprintln!("gauge-comp: 車両を{}番線へ入換", index + 1);
+    }
+
+    /// Super+T: cycle the current 番線's layout
+    /// Floating （普通） → Tiling （編成） → Fullscreen （特急） → Floating.
+    pub fn cycle_layout(&mut self) {
+        let next = self.workspace().layout.next();
+        if next == LayoutMode::Fullscreen {
+            // The focused window becomes the 特急 (fullscreen) window.
+            if let Some(window) = self.focused_window() {
+                self.workspace_mut()
+                    .set_fullscreen_target(surface_of(&window));
+            }
+        }
+        self.workspace_mut().set_layout(next);
+        // Keep focus on a visible window.
+        if self
+            .focused_window()
+            .is_none_or(|w| self.space().element_location(&w).is_none())
+        {
+            let target = self.space().elements().last().cloned();
+            self.focus_window(target);
+        }
+        self.refresh_pointer_focus();
+        eprintln!(
+            "gauge-comp: {}番線 layout = {}",
+            self.current_workspace + 1,
+            next.name()
+        );
+    }
+
+    /// Per-frame housekeeping: drop destroyed windows on every 番線,
+    /// re-arrange where needed, and refresh spaces (output enter/leave).
+    pub fn refresh(&mut self) {
+        let mut current_changed = false;
+        for (index, workspace) in self.workspaces.iter_mut().enumerate() {
+            if workspace.retain_alive() && index == self.current_workspace {
+                current_changed = true;
+            }
+            workspace.space.refresh();
+        }
+        if current_changed {
+            // The focused window may have closed; fall back gracefully.
+            if self.focused_window().is_none() {
+                let target = self.space().elements().last().cloned();
+                if target.is_some() {
+                    self.focus_window(target);
+                }
+            }
+            self.refresh_pointer_focus();
+        }
+        self.popups.cleanup();
     }
 }
 

@@ -8,7 +8,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface,
+            CompositorClientState, CompositorHandler, CompositorState, get_parent,
+            is_sync_subsurface,
         },
         shm::{ShmHandler, ShmState},
     },
@@ -32,17 +33,16 @@ impl CompositorHandler for Compositor {
             while let Some(parent) = get_parent(&root) {
                 root = parent;
             }
-            if let Some(window) = self
-                .space
-                .elements()
-                .find(|w| w.toplevel().unwrap().wl_surface() == &root)
-            {
+            if let Some(window) = self.find_window(&root) {
                 window.on_commit();
             }
         };
 
-        xdg_shell::handle_commit(&mut self.popups, &self.space, surface);
-        resize_grab::handle_commit(&mut self.space, surface);
+        xdg_shell::handle_commit(self, surface);
+        // Resize grabs only exist on the current 番線 (floating mode).
+        let mut space = std::mem::take(self.space_mut());
+        resize_grab::handle_commit(&mut space, surface);
+        *self.space_mut() = space;
     }
 }
 

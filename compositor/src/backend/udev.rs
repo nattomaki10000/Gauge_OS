@@ -362,7 +362,7 @@ impl Compositor {
             None,
             Some((0, 0).into()),
         );
-        self.space.map_output(&output, (0, 0));
+        self.map_output(&output);
 
         // Primary plane only: no overlay/cursor plane scanout.
         let mut planes = udev
@@ -452,7 +452,7 @@ impl Compositor {
             }
             udev.pointer_element.set_status(self.cursor_status.clone());
 
-            let output_geo = self.space.output_geometry(&output).unwrap();
+            let output_geo = self.space().output_geometry(&output).unwrap();
             let scale = Scale::from(output.current_scale().fractional_scale());
             let pointer_location = self
                 .seat
@@ -486,7 +486,7 @@ impl Compositor {
                     1.0,
                 ));
             }
-            match space_render_elements(&mut udev.renderer, [&self.space], &output, 1.0) {
+            match space_render_elements(&mut udev.renderer, [self.space()], &output, 1.0) {
                 Ok(space_elements) => {
                     elements.extend(space_elements.into_iter().map(UdevRenderElements::Space));
                 }
@@ -546,7 +546,7 @@ impl Compositor {
             }
 
             // Frame callbacks + housekeeping, like the winit backend.
-            self.space.elements().for_each(|window| {
+            self.space().elements().for_each(|window| {
                 window.send_frame(
                     &output,
                     self.start_time.elapsed(),
@@ -554,8 +554,7 @@ impl Compositor {
                     |_, _| Some(output.clone()),
                 )
             });
-            self.space.refresh();
-            self.popups.cleanup();
+            self.refresh();
             let _ = self.display_handle.flush_clients();
         }
 
