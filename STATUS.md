@@ -59,9 +59,18 @@
       .desktop アプリ一覧、Enter で起動・Esc で閉じる。設定
       `launcher_key = false` で無効化可。ゲスト側手順は
       VM-CHECKLIST.md §10）
-- [ ] **ランチャーの VM 実地確認 ← いまここ**
+- [x] ランチャーの VM 実地確認（2026-12-17 西村さん確認。
+      foot 英字の全角化は foot.ini のフォント固定、xterm の日本語豆腐は
+      .Xresources の全角フォント指定＋xrdb -merge で解決）
+- [x] スクリーンショット実装（PrintScreen / Super+Shift+S で全画面を
+      `~/Pictures/gauge-YYYYMMDD-HHMMSS.png` に保存、wlr-screencopy
+      対応で grim からも撮影可。設定 `screenshot_key` /
+      `screenshot_dir`。あわせて XWayland 起動後の
+      `xrdb -merge ~/.Xresources` 自動実行を追加、設定
+      `xresources`。ゲスト側手順は VM-CHECKLIST.md §11）
+- [ ] **スクリーンショットの VM 実地確認 ← いまここ**
 - [ ] gauge-shell の拡充（オーバービュー）
-- [ ] 通知（車内放送）、ロック（入庫）、スクリーンショット
+- [ ] 通知（車内放送）、ロック（入庫）
 - [ ] 画面共有（portal）、音量・輝度・ネットワーク
 - [ ] 設定ファイル整備、自動起動、greetd ログインセッション
 

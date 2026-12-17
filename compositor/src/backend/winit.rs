@@ -98,6 +98,11 @@ pub fn init_winit(
                     }
                     backend.submit(Some(&[damage])).unwrap();
 
+                    // Screenshot / screencopy requests queued since
+                    // the last frame (rendered offscreen, so this
+                    // does not disturb the submitted frame).
+                    state.process_captures(backend.renderer(), &output);
+
                     state.space().elements().for_each(|window| {
                         window.send_frame(
                             &output,

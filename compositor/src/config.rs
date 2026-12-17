@@ -22,6 +22,9 @@
 //! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
 //! xwayland = true            # XWayland（X11アプリ互換）の自動起動
 //! launcher_key = true        # Super+D でランチャー（発車）を開閉
+//! screenshot_key = true      # PrintScreen / Super+Shift+S で撮影
+//! screenshot_dir = "~/Pictures"  # 撮影PNGの保存先（未指定は ~/Pictures）
+//! xresources = true          # XWayland起動後に xrdb -merge ~/.Xresources
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -177,6 +180,17 @@ pub struct Config {
     /// lives in the shell process; the compositor only forwards the
     /// toggle through the state file (see `crate::state_file`).
     pub launcher_key: bool,
+    /// Whether PrintScreen / Super+Shift+S take a screenshot
+    /// (full output, PNG). See `crate::screenshot`.
+    pub screenshot_key: bool,
+    /// Directory screenshots are saved to. `None` = `~/Pictures`.
+    /// A leading `~/` is expanded.
+    pub screenshot_dir: Option<String>,
+    /// Whether to run `xrdb -merge ~/.Xresources` once XWayland is
+    /// ready (only when both the file and `xrdb` exist), so X11 apps
+    /// pick up font settings (e.g. xterm's double-size font for
+    /// Japanese) without manual intervention.
+    pub xresources: bool,
 }
 
 /// Default input method command.
@@ -211,6 +225,9 @@ impl Default for Config {
             input_method_command: DEFAULT_INPUT_METHOD_COMMAND.to_string(),
             xwayland: true,
             launcher_key: true,
+            screenshot_key: true,
+            screenshot_dir: None,
+            xresources: true,
         }
     }
 }
@@ -304,6 +321,19 @@ impl Config {
                     "false" => self.launcher_key = false,
                     _ => {}
                 },
+                "screenshot_key" => match value {
+                    "true" => self.screenshot_key = true,
+                    "false" => self.screenshot_key = false,
+                    _ => {}
+                },
+                "screenshot_dir" if !value.is_empty() => {
+                    self.screenshot_dir = Some(value.to_string())
+                }
+                "xresources" => match value {
+                    "true" => self.xresources = true,
+                    "false" => self.xresources = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -338,6 +368,9 @@ mod tests {
         assert_eq!(config.input_method_command, DEFAULT_INPUT_METHOD_COMMAND);
         assert!(config.xwayland);
         assert!(config.launcher_key);
+        assert!(config.screenshot_key);
+        assert!(config.screenshot_dir.is_none());
+        assert!(config.xresources);
     }
 
     #[test]
@@ -363,6 +396,24 @@ mod tests {
         assert!(!config.launcher_key);
         config.parse("launcher_key = true\n");
         assert!(config.launcher_key);
+    }
+
+    #[test]
+    fn parses_screenshot_and_xresources_keys() {
+        let mut config = Config::default();
+        config.parse(
+            "screenshot_key = false\n\
+             screenshot_dir = \"~/shots\"\n\
+             xresources = false\n",
+        );
+        assert!(!config.screenshot_key);
+        assert_eq!(config.screenshot_dir.as_deref(), Some("~/shots"));
+        assert!(!config.xresources);
+        // Invalid / empty values must not clobber the previous ones.
+        config.parse("screenshot_key = yes\nscreenshot_dir = \"\"\nxresources = yes\n");
+        assert!(!config.screenshot_key);
+        assert_eq!(config.screenshot_dir.as_deref(), Some("~/shots"));
+        assert!(!config.xresources);
     }
 
     #[test]

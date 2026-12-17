@@ -548,6 +548,11 @@ impl Compositor {
                 }
             }
 
+            // Screenshot / screencopy requests queued since the
+            // last frame (rendered offscreen; the scanout frame
+            // above is unaffected).
+            self.process_captures(&mut udev.renderer, &output);
+
             // Frame callbacks + housekeeping, like the winit backend.
             self.space().elements().for_each(|window| {
                 window.send_frame(

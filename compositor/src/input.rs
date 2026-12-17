@@ -27,6 +27,7 @@ impl Compositor {
                 let mut suppressed_keys = std::mem::take(&mut self.suppressed_keys);
                 let layout_cycle_key = self.config.layout_cycle_key;
                 let launcher_key = self.config.launcher_key;
+                let screenshot_key = self.config.screenshot_key;
 
                 // The filter runs before Smithay forwards the key to
                 // the focused client or to an input-method keyboard
@@ -59,6 +60,7 @@ impl Compositor {
                                     raw_keysym,
                                     layout_cycle_key,
                                     launcher_key,
+                                    screenshot_key,
                                 ) {
                                     Some(action) => {
                                         suppressed_keys.push(raw_keysym);
@@ -90,6 +92,7 @@ impl Compositor {
                     }
                     KeyAction::CycleLayout => self.cycle_layout(),
                     KeyAction::ToggleLauncher => self.toggle_launcher(),
+                    KeyAction::Screenshot => self.request_screenshot(),
                     KeyAction::VtSwitch(vt) => {
                         // Only meaningful on the udev backend; nested runs
                         // have no session and ignore this.
@@ -274,6 +277,8 @@ enum KeyAction {
     CycleLayout,
     /// Super+D: toggle the launcher （発車） in the shell.
     ToggleLauncher,
+    /// PrintScreen / Super+Shift+S: full-output screenshot to PNG.
+    Screenshot,
 }
 
 /// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
@@ -288,6 +293,7 @@ const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
 /// - `Super+Shift+1..9` — 入換 (move focused window to that 番線)
 /// - `Super+T` — cycle layout 普通→編成→特急 (if `layout_cycle_key`)
 /// - `Super+D` — toggle the launcher （発車） (if `launcher_key`)
+/// - `PrintScreen`, `Super+Shift+S` — screenshot (if `screenshot_key`)
 /// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
 ///   produced by xkb when Ctrl+Alt+F<n> is pressed)
 ///
@@ -299,6 +305,7 @@ fn process_keybind(
     raw_keysym: Keysym,
     layout_cycle_key: bool,
     launcher_key: bool,
+    screenshot_key: bool,
 ) -> Option<KeyAction> {
     if modifiers.logo && keysym == Keysym::Return {
         Some(KeyAction::SpawnTerminal)
@@ -320,6 +327,11 @@ fn process_keybind(
         Some(KeyAction::CycleLayout)
     } else if launcher_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::d {
         Some(KeyAction::ToggleLauncher)
+    } else if screenshot_key
+        && (keysym == Keysym::Print
+            || (modifiers.logo && modifiers.shift && raw_keysym == Keysym::s))
+    {
+        Some(KeyAction::Screenshot)
     } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch(
             (keysym.raw() - XF86_SWITCH_VT_1 + 1) as i32,
@@ -345,21 +357,28 @@ mod tests {
     fn workspace_digits() {
         // Super+3 -> 3番線 (index 2)
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::_3, Keysym::_3, true, true),
+            process_keybind(mods(true, false), Keysym::_3, Keysym::_3, true, true, true),
             Some(KeyAction::SwitchWorkspace(2))
         );
         // Super+Shift+3: modified sym is "#" on many layouts, raw is "3".
         assert_eq!(
-            process_keybind(mods(true, true), Keysym::numbersign, Keysym::_3, true, true),
+            process_keybind(
+                mods(true, true),
+                Keysym::numbersign,
+                Keysym::_3,
+                true,
+                true,
+                true
+            ),
             Some(KeyAction::MoveWindowToWorkspace(2))
         );
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::_0, Keysym::_0, true, true),
+            process_keybind(mods(true, false), Keysym::_0, Keysym::_0, true, true, true),
             Some(KeyAction::SwitchWorkspace(9))
         );
         // Without Super, digits go to the client.
         assert_eq!(
-            process_keybind(mods(false, false), Keysym::_3, Keysym::_3, true, true),
+            process_keybind(mods(false, false), Keysym::_3, Keysym::_3, true, true, true),
             None
         );
     }
@@ -367,11 +386,11 @@ mod tests {
     #[test]
     fn layout_cycle_key_can_be_disabled() {
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::t, Keysym::t, true, true),
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, true, true, true),
             Some(KeyAction::CycleLayout)
         );
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::t, Keysym::t, false, true),
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, false, true, true),
             None
         );
     }
@@ -379,16 +398,62 @@ mod tests {
     #[test]
     fn launcher_key_can_be_disabled() {
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, true),
+            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, true, true),
             Some(KeyAction::ToggleLauncher)
         );
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, false),
+            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, false, true),
             None
         );
         // Plain "d" goes to the client.
         assert_eq!(
-            process_keybind(mods(false, false), Keysym::d, Keysym::d, true, true),
+            process_keybind(mods(false, false), Keysym::d, Keysym::d, true, true, true),
+            None
+        );
+    }
+
+    #[test]
+    fn screenshot_keys_can_be_disabled() {
+        // PrintScreen alone.
+        assert_eq!(
+            process_keybind(
+                mods(false, false),
+                Keysym::Print,
+                Keysym::Print,
+                true,
+                true,
+                true
+            ),
+            Some(KeyAction::Screenshot)
+        );
+        // Super+Shift+S (modified sym is "S", raw is "s").
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::S, Keysym::s, true, true, true),
+            Some(KeyAction::Screenshot)
+        );
+        // Plain "s" and Super+S go to the client.
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::s, Keysym::s, true, true, true),
+            None
+        );
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::s, Keysym::s, true, true, true),
+            None
+        );
+        // Disabled by config: both keys go to the client.
+        assert_eq!(
+            process_keybind(
+                mods(false, false),
+                Keysym::Print,
+                Keysym::Print,
+                true,
+                true,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::S, Keysym::s, true, true, false),
             None
         );
     }
@@ -401,12 +466,13 @@ mod tests {
                 Keysym::Return,
                 Keysym::Return,
                 true,
+                true,
                 true
             ),
             Some(KeyAction::SpawnTerminal)
         );
         assert_eq!(
-            process_keybind(mods(true, true), Keysym::Q, Keysym::q, true, true),
+            process_keybind(mods(true, true), Keysym::Q, Keysym::q, true, true, true),
             Some(KeyAction::Quit)
         );
     }

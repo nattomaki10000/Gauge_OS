@@ -24,7 +24,9 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 を実装し、VM で実地確認済み。さらに XWayland（X11 アプリ互換）を
 実装し、VM で実地確認済み（xterm で日本語入力・クリップボード連携）。
 これで Phase 1（MVP コンポジタ）は完了。Phase 2 の最初として
-ランチャー（発車）を実装した（VM 実地確認はこれから）。
+ランチャー（発車）を実装し、VM で実地確認済み。続いて
+スクリーンショット（組み込み撮影＋wlr-screencopy）を実装した
+（VM 実地確認はこれから）。
 
 できること:
 
@@ -123,6 +125,11 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     ビルド時のシステムライブラリ追加は不要（CI の apt 依存は従来通り）。
     ゲスト側は実行時に `xwayland` パッケージが必要
     （手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §9）
+  - XWayland 起動後、`~/.Xresources` があれば
+    `xrdb -merge ~/.Xresources` を自動実行する（xterm の全角フォント
+    指定等を毎回手で読み込まなくて済むように。設定
+    `xresources = false` で無効化可。`xrdb` が無い環境では警告ログ
+    のみ。ゲスト側は `x11-xserver-utils` パッケージ）
 - **ランチャー（発車）**: `Super+D` で発車標風オーバーレイ
   （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
   黒地・LED橙のパネルに検索欄とアプリ一覧（最大10件、選択行を強調、
@@ -150,6 +157,23 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     ランチャーは閉じる。検索の日本語入力（IME）は未対応で、
     英字検索のみ（将来課題）
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §10
+- **スクリーンショット**: `PrintScreen` または `Super+Shift+S` で
+  現在の番線全体（ウィンドウ＋発車標バー等の layer-shell 面。
+  カーソルは含めない）を PNG で `~/Pictures/gauge-YYYYMMDD-HHMMSS.png`
+  に保存する（ディレクトリは無ければ作成。同秒の撮影は `-1` 等の
+  接尾辞で上書き回避）。両バックエンド対応（オフスクリーンに
+  再描画して読み戻す）。設定 `screenshot_key = false` でキー無効化、
+  `screenshot_dir = "..."` で保存先変更（`~/` 展開可）
+  - **wlr-screencopy-unstable-v1** にも対応し、grim 等の外部ツール
+    からも撮影できる（`grim`、`grim -g "x,y wxh"` の範囲指定可）。
+    Smithay 固定 rev に screencopy ハンドラが無いため、
+    wayland-protocols-wlr のサーバーバインディングで直接実装した。
+    wl_shm（Xrgb8888）のみで linux-dmabuf は未対応（grim は shm に
+    フォールバックする）。`overlay_cursor` は受け付けるがカーソルは
+    合成しない。`copy_with_damage` は次フレームで全体を damage と
+    して返す簡易対応
+  - PNG エンコードは `png` クレート（純 Rust、CI の apt 依存追加なし）
+  - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §11
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -162,7 +186,10 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `input_method`（fcitx5 の自動起動、デフォルト有効）、
   `input_method_command`（デフォルト `"fcitx5"`）、
   `xwayland`（XWayland の自動起動、デフォルト有効）、
-  `launcher_key`（Super+D ランチャー、デフォルト有効）を読む。
+  `launcher_key`（Super+D ランチャー、デフォルト有効）、
+  `screenshot_key`（PrintScreen / Super+Shift+S、デフォルト有効）、
+  `screenshot_dir`（保存先、デフォルト `~/Pictures`）、
+  `xresources`（xrdb 自動実行、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
@@ -170,7 +197,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、
 セッションファイル／greetd 統合、オーバービュー・通知（車内放送）・
-ロック（入庫）・スクリーンショット等のシェル拡充。
+ロック（入庫）等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -355,6 +382,10 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
     アプリ一覧が表示されること。文字入力で絞り込み、上下キーで
     選択、Enter で起動、Esc で閉じること（手順は
     [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §10）
+12. スクリーンショット: `PrintScreen` / `Super+Shift+S` で
+    `~/Pictures/gauge-*.png` が保存され、上下反転や色化けなく
+    バーとウィンドウが写ること。`grim` でも撮れること（手順は
+    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §11）
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -370,6 +401,9 @@ input_method = true
 # input_method_command = "fcitx5"    # 入力メソッドを差し替える場合
 xwayland = true
 launcher_key = true
+screenshot_key = true
+# screenshot_dir = "~/Pictures"      # 保存先を変える場合
+xresources = true
 ```
 
 ## 確認済み／未確認
@@ -389,14 +423,19 @@ launcher_key = true
   作成で解決）
 - XWayland: 西村さんの QEMU VM で実地確認済み（2026-12-17。
   xterm で Ctrl+Space 日本語入力、クリップボード連携を確認。
-  xterm の日本語表示は `LANG=C.UTF-8` と日本語フォント指定が必要
-  だった）。これで Phase 1 完了
+  xterm の日本語表示は `.Xresources` の全角フォント指定＋
+  `xrdb -merge` で解決）。これで Phase 1 完了
+- ランチャー（発車）: 西村さんの QEMU VM で実地確認済み
+  （2026-12-17。一覧表示・絞り込み・Enter 起動・フォーカス復帰。
+  foot 英字の全角化と xterm の日本語豆腐はゲスト側フォント設定で解決）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
   `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
-  `cargo test`（44件: 番線数クランプ、レイアウト循環、キー割当、
+  `cargo test`（52件: 番線数クランプ、レイアウト循環、キー割当、
   タイル分割、状態ファイルの読み書き、バー描画レイアウト、
-  日本語入力・XWayland・ランチャーの設定パース、.desktop パース・
-  絞り込み・Exec フィールドコード除去、ランチャー描画レイアウト等）/
+  日本語入力・XWayland・ランチャー・スクリーンショットの設定パース、
+  .desktop パース・絞り込み・Exec フィールドコード除去、
+  ランチャー描画レイアウト、スクリーンショットの行反転・範囲
+  クランプ・BGRA 変換・保存先解決・PNG 書き出し等）/
   `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
@@ -409,12 +448,12 @@ launcher_key = true
 
 未確認（VM実地確認が必要）:
 
-- **ランチャー（発車）の実描画・入力**: Super+D でオーバーレイが
-  開閉すること、検索の絞り込み・上下選択・Enter 起動・Esc、
-  foot / xterm 等が一覧に出ること、日本語アプリ名の表示
-  （ゲストの IPAexGothic で描けるか）、マウスクリック起動、
-  閉じた後にフォーカスが元のウィンドウへ戻ること（手順は
-  VM-CHECKLIST.md §10）。両バックエンド（udev / winit ネスト）とも未確認
+- **スクリーンショットの実撮影**: PrintScreen / Super+Shift+S で
+  PNG が保存されること、画像が上下反転・左右反転・色化けしていない
+  こと（読み戻しの行反転は理屈上正しいはずだが実地未確認）、
+  grim で全画面・範囲指定が撮れること、xrdb 自動実行で xterm の
+  日本語表示が手動 xrdb なしで直ること（手順は
+  VM-CHECKLIST.md §11）。両バックエンド（udev / winit ネスト）とも未確認
 - VT切替で固まらないこと（ホスト側にキーが取られる場合は
   virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
@@ -422,9 +461,9 @@ launcher_key = true
 
 ## 次のステップ
 
-1. VMでランチャーを確認する（VM-CHECKLIST.md §10）
+1. VMでスクリーンショットを確認する（VM-CHECKLIST.md §11）
 2. Phase 2 の続き: 通知（車内放送）、ロック（入庫）、
-   スクリーンショット（撮り鉄）、オーバービュー（運行図表）、
+   オーバービュー（運行図表）、
    画面共有（portal）、音量・輝度・ネットワーク、自動起動、
    greetd ログインセッション
 3. linux-dmabuf、複数出力・ホットプラグ、設定の本実装

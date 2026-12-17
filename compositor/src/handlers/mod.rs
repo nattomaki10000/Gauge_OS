@@ -1,6 +1,7 @@
 mod compositor;
 mod input_method;
 pub mod layer_shell;
+pub mod screencopy;
 mod x11;
 mod xdg_shell;
 

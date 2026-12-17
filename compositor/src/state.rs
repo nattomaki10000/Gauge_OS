@@ -104,6 +104,13 @@ pub struct Compositor {
     /// not forwarded to clients either. Stored as base (unmodified)
     /// keysyms so releasing Shift before the digit still matches.
     pub suppressed_keys: Vec<Keysym>,
+
+    /// A built-in screenshot (PrintScreen / Super+Shift+S) waiting
+    /// for the next backend frame. See `crate::screenshot`.
+    pub pending_screenshot: bool,
+    /// wlr-screencopy copy requests waiting for the next backend
+    /// frame. See `crate::handlers::screencopy`.
+    pub screencopy_queue: Vec<crate::handlers::screencopy::PendingScreencopy>,
 }
 
 impl Compositor {
@@ -173,7 +180,7 @@ impl Compositor {
         let loop_signal = event_loop.get_signal();
         let loop_handle = event_loop.handle();
 
-        Self {
+        let state = Self {
             config,
             start_time,
             display_handle: dh,
@@ -207,7 +214,12 @@ impl Compositor {
             popups,
             seat,
             suppressed_keys: Vec::new(),
-        }
+            pending_screenshot: false,
+            screencopy_queue: Vec::new(),
+        };
+        // wlr-screencopy-unstable-v1 for grim & friends.
+        state.init_screencopy();
+        state
     }
 
     fn init_wayland_listener(
@@ -634,6 +646,13 @@ impl Compositor {
                             }
                             data.xwm = Some(wm);
                             eprintln!("gauge-comp: XWayland ready");
+                            // Load ~/.Xresources so X11 apps pick up
+                            // font settings (xterm's double-size
+                            // font for Japanese, etc.) without the
+                            // user running xrdb by hand each session.
+                            if data.config.xresources {
+                                spawn_xrdb();
+                            }
                         }
                         Err(err) => {
                             eprintln!("gauge-comp: could not attach X11 window manager: {err}");
@@ -793,6 +812,42 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// Run `xrdb -merge ~/.Xresources` in a thread, if the file
+/// exists. Failures (xrdb not installed, bad file) are logged only;
+/// X11 apps then just use their defaults. `DISPLAY` is already set
+/// in our environment and inherited by the child.
+fn spawn_xrdb() {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let path = std::path::PathBuf::from(home).join(".Xresources");
+    if !path.is_file() {
+        return;
+    }
+    std::thread::spawn(move || {
+        match std::process::Command::new("xrdb")
+            .arg("-merge")
+            .arg(&path)
+            .status()
+        {
+            Ok(status) if status.success() => {
+                eprintln!("gauge-comp: loaded {} via xrdb", path.display());
+            }
+            Ok(status) => {
+                eprintln!(
+                    "gauge-comp: xrdb -merge {} failed ({status})",
+                    path.display()
+                );
+            }
+            Err(err) => {
+                eprintln!(
+                    "gauge-comp: could not run xrdb ({err}); ~/.Xresources not loaded                      (install x11-xserver-utils, or set xresources = false)"
+                );
+            }
+        }
+    });
 }
 
 /// Whether X display `n` looks unused: no socket in /tmp/.X11-unix

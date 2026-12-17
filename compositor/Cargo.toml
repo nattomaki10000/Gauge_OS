@@ -17,7 +17,12 @@ bitflags = "2"
 # client of our own compositor, in the same binary so distribution
 # stays a single artifact. Versions match what Smithay already pulls.
 wayland-client = "0.31"
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# client: shell (layer-shell). server: wlr-screencopy-unstable-v1 so
+# grim & friends can capture the screen (Smithay has no screencopy
+# handler of its own; see src/handlers/screencopy.rs).
+wayland-protocols-wlr = { version = "0.3", features = ["client", "server"] }
+# Screenshot PNG encoding: pure Rust (miniz_oxide), no system libs.
+png = "0.18"
 # localtime_r for the bar clock.
 libc = "0.2"
 # Launcher （発車） text rendering: pure-Rust TTF/OTF rasterizer, so CI

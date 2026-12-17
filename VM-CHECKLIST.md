@@ -415,6 +415,72 @@ ls /usr/share/applications/ ~/.local/share/applications/
 - 閉じた後に文字が打てない（フォーカスが戻らない）: そのまま
   症状を記録してほしい（フォーカス復帰まわりの切り分けが必要）
 
+## 11. スクリーンショット（Phase 2）
+
+`PrintScreen` または `Super+Shift+S` で画面全体を PNG 保存できる。
+あわせて wlr-screencopy 対応で grim からも撮れるようになった。
+追加パッケージは組み込み撮影には不要（grim 確認と xrdb 自動実行の
+確認には下記参照）。
+
+新しいアーティファクトに差し替えて、TTYから直接起動する（§7と同じ）:
+
+```sh
+chmod +x ~/gauge-comp
+~/gauge-comp
+```
+
+foot が開いたら:
+
+- [ ] `Super+Shift+S` を押す。ログに `screenshot requested` と
+      `screenshot saved to /home/tooru/Pictures/gauge-....png` が出る
+- [ ] `ls -l ~/Pictures/` で `gauge-YYYYMMDD-HHMMSS.png` ができている
+      （`~/Pictures` が無ければ自動作成される）
+- [ ] 画像を開いて確認する。画像ビューアが無ければホストへ scp して
+      開く。**上下反転・左右反転・色化けが無いこと**、発車標バーと
+      foot の文字が読めること（カーソルは写らないのが仕様）
+- [ ] `PrintScreen` キーでも撮れる（ホスト側にキーが取られる場合は
+      virt-manager の「キーの送信」から PrintScreen を送る）
+- [ ] ランチャー（Super+D）を開いた状態で `Super+Shift+S` すると
+      ランチャーのパネルも写る
+- [ ] 続けて2回撮っても上書きされず、2枚目に `-1` が付く
+      （同じ秒に撮った場合）
+
+grim の確認（任意）:
+
+```sh
+sudo apt install -y --no-install-recommends grim
+grim ~/grim-test.png
+grim -g "0,0 400x300" ~/grim-region.png
+ls -l ~/grim-test.png ~/grim-region.png
+```
+
+- [ ] `grim` で全画面が撮れ、画像が正しい向き・色で表示される
+- [ ] `grim -g "0,0 400x300"` で左上 400x300 の範囲だけ撮れる
+
+xrdb 自動実行の確認（xterm の日本語表示）:
+
+- [ ] gauge-comp を再起動し、ログに `loaded /home/tooru/.Xresources
+      via xrdb` が出る（`~/.Xresources` がある場合。`xrdb` が無い場合は
+      `could not run xrdb` と出るので
+      `sudo apt install -y --no-install-recommends x11-xserver-utils`）
+- [ ] 手動で `xrdb -merge` しなくても、xterm で日本語が豆腐にならず
+      表示される
+
+うまくいかない場合:
+
+- キーを押しても何も起きない: 設定で `screenshot_key = false` に
+  なっていないか、ログに `screenshot requested` が出るかを確認する。
+  PrintScreen はホストに取られていることがあるので
+  `Super+Shift+S` でも試す
+- `screenshot failed: ...` と出る: そのログ全文を記録する
+  （オフスクリーン描画・読み戻しのどこで失敗したかが分かる）
+- 画像が上下反転している／色がおかしい: その画像自体を送ってほしい
+  （読み戻しの向き・チャンネル順の切り分けに使う）
+- grim が `compositor doesn't support wlr-screencopy-unstable-v1` と
+  言う: 古いアーティファクトのままになっていないか確認する
+- grim が固まる／`failed` になる: grim の出力と gauge-comp のログを
+  記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -431,6 +497,10 @@ ls /usr/share/applications/ ~/.local/share/applications/
 | Ctrl+Spaceで日本語入力にならない | §8のパッケージと `~/.config/fcitx5/profile` を確認し、gauge-compを再起動する（fcitx5は同時起動）。起動ログの `input method started` の有無も記録する |
 | X11アプリが開かない／DISPLAYが空 | §9の `xwayland` パッケージと起動ログの `XWayland starting` / `Xwayland not found` を確認する。新しい foot（Super+Return）で `echo $DISPLAY` も見る |
 | Super+Dでランチャーが開かない | 発車標バー（シェル）が出ているか、設定 `launcher_key`、起動ログの `launcher toggle` / `shell exited` を確認する（§10） |
+| footの英字が全角になる | `monospace` の解決先が日本語フォントになっている。`fc-match monospace` で確認し、`guest-font-setup.sh` をゲストで実行する（fontconfigの等幅指定＋foot.iniで主フォントをDejaVu Sans Monoに固定。2026-12-17に実際に発生。`fonts.conf` のXML宣言が壊れていると設定全体が無視される） |
+| xtermで日本語が豆腐（□）になる | 入力はできていて表示フォントに日本語グリフが無い状態。`.Xresources` に `faceName` と `faceNameDoublesize: IPAexGothic` の両方を指定する（`guest-font-setup.sh` に含む）。読み込みは gauge-comp 起動時の xrdb 自動実行（§11）で行われるので、`x11-xserver-utils` が入っているかも確認する |
+| スクリーンショットが撮れない／画像が反転する | §11。ログの `screenshot requested` / `screenshot failed` と、反転した画像自体を記録する。PrintScreen はホストに取られることがあるので Super+Shift+S でも試す |
+| ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 

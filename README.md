@@ -30,7 +30,10 @@ Phase 1 として、TTYから直接起動する udev/DRM バックエンド
 実装し、VMで実地確認済み。さらに XWayland（X11アプリ互換）を実装し、
 VMで実地確認済み。これで Phase 1（MVPコンポジタ）は完了。
 Phase 2 の最初としてランチャー（発車。Super+D で発車標風オーバーレイ、
-.desktop アプリ一覧から検索・起動）を実装した（VM実地確認はこれから）。
+.desktop アプリ一覧から検索・起動）を実装し、VMで実地確認済み。
+続いてスクリーンショット（PrintScreen / Super+Shift+S で
+`~/Pictures` へPNG保存、wlr-screencopy 対応で grim も可）を
+実装した（VM実地確認はこれから）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
