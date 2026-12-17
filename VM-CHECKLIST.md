@@ -326,6 +326,95 @@ chmod +x ~/gauge-comp
 - ウィンドウは出るが真っ黒／描画されない: そのまま症状とログを
   記録してほしい（描画経路の切り分けが必要）
 
+## 10. ランチャー（発車、Phase 2）
+
+`Super+D` で発車標風のランチャーが開き、`.desktop` アプリ一覧から
+検索して起動できる。追加パッケージは不要（日本語アプリ名の表示には
+§8 の `fonts-ipaexfont-gothic` があるとよい。無ければビットマップ
+フォントで表示され、日本語は□になる）。
+
+新しいアーティファクトに差し替えて、TTYから直接起動する（§7と同じ）:
+
+```sh
+chmod +x ~/gauge-comp
+~/gauge-comp
+```
+
+foot が開いたら:
+
+- [ ] `Super+D` で画面中央に黒地・LED橙の発車標パネルが開き、
+      検索欄とアプリ一覧（最大10件）が表示される。もう一度
+      `Super+D` で閉じる
+- [ ] 一覧に foot / xterm / xclock 等が出る（ゲストに入っている
+      アプリの `.desktop` 次第。下記の確認用 .desktop 参照）
+- [ ] `foot` と打つと絞り込まれ、Backspace で戻る。上下キー
+      （Ctrl+N / Ctrl+P でも可）で選択が移り、選択行が強調される
+- [ ] Enter で選択中アプリが現在の番線に起動し、ランチャーが閉じる。
+      閉じた後は元のウィンドウにフォーカスが戻る（文字が打てる）
+- [ ] Esc で閉じる。パネルの外をクリックしても閉じる。
+      行をクリックしても起動する
+- [ ] 日本語名のアプリ（確認用 .desktop の「テキストエディタ」等）が
+      文字化けせず表示される
+- [ ] ランチャーを開いたまま `Super+2` で転線するとランチャーが
+      閉じ、2番線にフォーカスが移る
+
+ゲストは最小構成で `.desktop` が少ないことがある。その場合は確認用に
+`.desktop` を作る（ランチャーは開くたびに再走査するので、作った直後に
+開き直せば出る）:
+
+```sh
+mkdir -p ~/.local/share/applications
+cat > ~/.local/share/applications/foot.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=foot
+Name[ja]=ターミナル
+Comment=Wayland terminal
+Exec=foot
+EOF
+cat > ~/.local/share/applications/xterm.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=xterm
+Comment=X11 terminal
+Exec=xterm
+EOF
+cat > ~/.local/share/applications/xclock.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=xclock
+Name[ja]=時計
+Exec=xclock
+EOF
+cat > ~/.local/share/applications/editor.desktop <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Name[ja]=テキストエディタ
+Comment=Edit text files
+Exec=foot -e nano %f
+Terminal=false
+EOF
+ls /usr/share/applications/ ~/.local/share/applications/
+```
+
+うまくいかない場合:
+
+- `Super+D` で何も起きない: 設定で `launcher_key = false` に
+  なっていないか、シェル（発車標バー）が出ているかを確認する。
+  バーが出ていない場合はシェルが落ちているので、起動ログの
+  `shell exited` を記録する。ログに `launcher toggle` が出るかも見る
+- 一覧が空／少ない: `ls /usr/share/applications/` で `.desktop` の
+  有無を確認し、上の確認用 .desktop を作る。`.desktop` が1つも無い
+  場合は PATH 上の foot / xterm / xclock 等が代わりに出るはず
+- 日本語が□になる: 日本語フォントが入っていない。
+  `fc-list | grep -i ipaex` で確認し、§8 の
+  `fonts-ipaexfont-gothic` を入れて gauge-comp を再起動する
+- Enter で起動しない: ログの `gauge-shell: 発車 ...` /
+  `failed to launch` を記録する
+- 閉じた後に文字が打てない（フォーカスが戻らない）: そのまま
+  症状を記録してほしい（フォーカス復帰まわりの切り分けが必要）
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -341,6 +430,7 @@ chmod +x ~/gauge-comp
 | TTY直接起動で黒画面・固まる | `Ctrl+Alt+F2` で別VTへ逃げられるか。逃げられたらログを記録。逃げられない場合はVMを再起動し、その旨を記録する |
 | Ctrl+Spaceで日本語入力にならない | §8のパッケージと `~/.config/fcitx5/profile` を確認し、gauge-compを再起動する（fcitx5は同時起動）。起動ログの `input method started` の有無も記録する |
 | X11アプリが開かない／DISPLAYが空 | §9の `xwayland` パッケージと起動ログの `XWayland starting` / `Xwayland not found` を確認する。新しい foot（Super+Return）で `echo $DISPLAY` も見る |
+| Super+Dでランチャーが開かない | 発車標バー（シェル）が出ているか、設定 `launcher_key`、起動ログの `launcher toggle` / `shell exited` を確認する（§10） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 

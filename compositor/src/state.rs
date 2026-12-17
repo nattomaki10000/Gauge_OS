@@ -71,6 +71,9 @@ pub struct Compositor {
     pub output: Option<Output>,
     /// Last state JSON written for the shell, to avoid rewriting.
     published_state: Option<String>,
+    /// Super+D press counter, published in the state file; the shell
+    /// toggles the launcher （発車） whenever it changes.
+    launcher_toggle: u64,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
@@ -189,6 +192,7 @@ impl Compositor {
             pending_layers: Vec::new(),
             output: None,
             published_state: None,
+            launcher_toggle: 0,
             shm_state,
             output_manager_state,
             seat_state,
@@ -317,6 +321,7 @@ impl Compositor {
     pub fn shell_state(&self) -> ShellState {
         ShellState {
             current: self.current_workspace,
+            launcher_toggle: self.launcher_toggle,
             workspaces: self
                 .workspaces
                 .iter()
@@ -339,6 +344,16 @@ impl Compositor {
             Ok(()) => self.published_state = Some(json),
             Err(err) => eprintln!("gauge-comp: failed to write {}: {err}", path.display()),
         }
+    }
+
+    /// Super+D: ask the shell to open/close the launcher （発車）.
+    /// The launcher UI lives in the shell process; all we do is bump
+    /// the counter in the state file it polls. (Stopgap until a real
+    /// shell protocol exists.)
+    pub fn toggle_launcher(&mut self) {
+        self.launcher_toggle = self.launcher_toggle.wrapping_add(1);
+        eprintln!("gauge-comp: launcher toggle ({})", self.launcher_toggle);
+        self.publish_state();
     }
 
     /// Re-arrange every workspace (e.g. after an output resize).

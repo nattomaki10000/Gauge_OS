@@ -20,6 +20,11 @@ wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
 # localtime_r for the bar clock.
 libc = "0.2"
+# Launcher （発車） text rendering: pure-Rust TTF/OTF rasterizer, so CI
+# needs no extra system libraries. The shell reads a system font file
+# at runtime (IPAexGothic / Noto CJK / DejaVu) and falls back to the
+# built-in bitmap font when none is found.
+fontdue = "0.9"
 
 [dependencies.smithay]
 # Pinned to an exact git revision (see README "Pinned versions").

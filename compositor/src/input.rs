@@ -26,6 +26,7 @@ impl Compositor {
                 // mutate it while `self` is borrowed by `input`.
                 let mut suppressed_keys = std::mem::take(&mut self.suppressed_keys);
                 let layout_cycle_key = self.config.layout_cycle_key;
+                let launcher_key = self.config.launcher_key;
 
                 // The filter runs before Smithay forwards the key to
                 // the focused client or to an input-method keyboard
@@ -57,6 +58,7 @@ impl Compositor {
                                     keysym,
                                     raw_keysym,
                                     layout_cycle_key,
+                                    launcher_key,
                                 ) {
                                     Some(action) => {
                                         suppressed_keys.push(raw_keysym);
@@ -87,6 +89,7 @@ impl Compositor {
                         self.move_focused_to_workspace(index)
                     }
                     KeyAction::CycleLayout => self.cycle_layout(),
+                    KeyAction::ToggleLauncher => self.toggle_launcher(),
                     KeyAction::VtSwitch(vt) => {
                         // Only meaningful on the udev backend; nested runs
                         // have no session and ignore this.
@@ -269,6 +272,8 @@ enum KeyAction {
     MoveWindowToWorkspace(usize),
     /// Cycle current workspace layout （普通→編成→特急）.
     CycleLayout,
+    /// Super+D: toggle the launcher （発車） in the shell.
+    ToggleLauncher,
 }
 
 /// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
@@ -282,6 +287,7 @@ const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
 /// - `Super+1..9` — 転線 (switch 番線/workspace)
 /// - `Super+Shift+1..9` — 入換 (move focused window to that 番線)
 /// - `Super+T` — cycle layout 普通→編成→特急 (if `layout_cycle_key`)
+/// - `Super+D` — toggle the launcher （発車） (if `launcher_key`)
 /// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
 ///   produced by xkb when Ctrl+Alt+F<n> is pressed)
 ///
@@ -292,6 +298,7 @@ fn process_keybind(
     keysym: Keysym,
     raw_keysym: Keysym,
     layout_cycle_key: bool,
+    launcher_key: bool,
 ) -> Option<KeyAction> {
     if modifiers.logo && keysym == Keysym::Return {
         Some(KeyAction::SpawnTerminal)
@@ -311,6 +318,8 @@ fn process_keybind(
         }
     } else if layout_cycle_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::t {
         Some(KeyAction::CycleLayout)
+    } else if launcher_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::d {
+        Some(KeyAction::ToggleLauncher)
     } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch(
             (keysym.raw() - XF86_SWITCH_VT_1 + 1) as i32,
@@ -336,21 +345,21 @@ mod tests {
     fn workspace_digits() {
         // Super+3 -> 3番線 (index 2)
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::_3, Keysym::_3, true),
+            process_keybind(mods(true, false), Keysym::_3, Keysym::_3, true, true),
             Some(KeyAction::SwitchWorkspace(2))
         );
         // Super+Shift+3: modified sym is "#" on many layouts, raw is "3".
         assert_eq!(
-            process_keybind(mods(true, true), Keysym::numbersign, Keysym::_3, true),
+            process_keybind(mods(true, true), Keysym::numbersign, Keysym::_3, true, true),
             Some(KeyAction::MoveWindowToWorkspace(2))
         );
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::_0, Keysym::_0, true),
+            process_keybind(mods(true, false), Keysym::_0, Keysym::_0, true, true),
             Some(KeyAction::SwitchWorkspace(9))
         );
         // Without Super, digits go to the client.
         assert_eq!(
-            process_keybind(mods(false, false), Keysym::_3, Keysym::_3, true),
+            process_keybind(mods(false, false), Keysym::_3, Keysym::_3, true, true),
             None
         );
     }
@@ -358,11 +367,28 @@ mod tests {
     #[test]
     fn layout_cycle_key_can_be_disabled() {
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::t, Keysym::t, true),
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, true, true),
             Some(KeyAction::CycleLayout)
         );
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::t, Keysym::t, false),
+            process_keybind(mods(true, false), Keysym::t, Keysym::t, false, true),
+            None
+        );
+    }
+
+    #[test]
+    fn launcher_key_can_be_disabled() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, true),
+            Some(KeyAction::ToggleLauncher)
+        );
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::d, Keysym::d, true, false),
+            None
+        );
+        // Plain "d" goes to the client.
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::d, Keysym::d, true, true),
             None
         );
     }
@@ -370,11 +396,17 @@ mod tests {
     #[test]
     fn existing_binds_still_work() {
         assert_eq!(
-            process_keybind(mods(true, false), Keysym::Return, Keysym::Return, true),
+            process_keybind(
+                mods(true, false),
+                Keysym::Return,
+                Keysym::Return,
+                true,
+                true
+            ),
             Some(KeyAction::SpawnTerminal)
         );
         assert_eq!(
-            process_keybind(mods(true, true), Keysym::Q, Keysym::q, true),
+            process_keybind(mods(true, true), Keysym::Q, Keysym::q, true, true),
             Some(KeyAction::Quit)
         );
     }

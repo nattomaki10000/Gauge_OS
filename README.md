@@ -4,7 +4,7 @@
 電車・汽車・貨物列車・特急の世界観を、デスクトップのあらゆる場所に被せていく。
 
 - コンポジタ: Rust + [Smithay](https://github.com/Smithay/smithay) で自作（`gauge-comp`）
-- シェル: 別プロセス（当面は同一バイナリの `gauge-comp shell`、発車標バー）
+- シェル: 別プロセス（当面は同一バイナリの `gauge-comp shell`、発車標バーとランチャー）
 - ウィンドウ操作: フローティング／タイル／全画面などの混在。機能は原則として設定で選べる形にする
 - 動作確認: QEMU/KVM の VM が基本。完成したら実機へ
 
@@ -27,8 +27,10 @@ Phase 1 として、TTYから直接起動する udev/DRM バックエンド
 さらに layer-shell 対応と最小の発車標バー（別プロセスで自動起動、
 番線番号・レイアウト記号・時計表示）を実装し、VMで実地確認済み。
 続いて日本語入力（text-input-v3 + input-method-v2、fcitx5 自動起動）を
-実装し、VMで実地確認済み。さらに XWayland（X11アプリ互換）を実装した
-（VM実地確認はこれから。これが済めば Phase 1 完了）。
+実装し、VMで実地確認済み。さらに XWayland（X11アプリ互換）を実装し、
+VMで実地確認済み。これで Phase 1（MVPコンポジタ）は完了。
+Phase 2 の最初としてランチャー（発車。Super+D で発車標風オーバーレイ、
+.desktop アプリ一覧から検索・起動）を実装した（VM実地確認はこれから）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを

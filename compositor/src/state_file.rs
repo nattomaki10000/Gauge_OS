@@ -9,10 +9,14 @@
 //! tiny and hand-rolled (no serde dependency yet):
 //!
 //! ```json
-//! {"current":0,"workspaces":[{"occupied":true,"layout":"floating"},...]}
+//! {"current":0,"launcher_toggle":0,"workspaces":[{"occupied":true,"layout":"floating"},...]}
 //! ```
 //!
 //! `current` is the 0-based index of the current workspace.
+//! `launcher_toggle` is a counter the compositor increments on every
+//! Super+D press; the shell opens/closes the launcher （発車） whenever
+//! the value changes. It is a stopgap for a real shell protocol, like
+//! the rest of this file.
 
 use std::path::PathBuf;
 
@@ -28,6 +32,9 @@ pub struct WorkspaceState {
 pub struct ShellState {
     /// 0-based index of the current workspace （番線）.
     pub current: usize,
+    /// Incremented by the compositor on each Super+D press; the shell
+    /// toggles the launcher when it changes.
+    pub launcher_toggle: u64,
     pub workspaces: Vec<WorkspaceState>,
 }
 
@@ -35,6 +42,7 @@ impl Default for ShellState {
     fn default() -> Self {
         Self {
             current: 0,
+            launcher_toggle: 0,
             workspaces: (0..crate::config::DEFAULT_WORKSPACES)
                 .map(|_| WorkspaceState {
                     occupied: false,
@@ -49,6 +57,8 @@ impl ShellState {
     pub fn to_json(&self) -> String {
         let mut out = String::from("{\"current\":");
         out.push_str(&self.current.to_string());
+        out.push_str(",\"launcher_toggle\":");
+        out.push_str(&self.launcher_toggle.to_string());
         out.push_str(",\"workspaces\":[");
         for (i, ws) in self.workspaces.iter().enumerate() {
             if i > 0 {
@@ -69,6 +79,8 @@ impl ShellState {
     /// can keep showing the previous state.
     pub fn from_json(text: &str) -> Option<Self> {
         let current = extract_usize(text, "\"current\"")?;
+        // Optional for backward compatibility with older state files.
+        let launcher_toggle = extract_usize(text, "\"launcher_toggle\"").unwrap_or(0) as u64;
         let mut workspaces = Vec::new();
         // Each workspace object contains "occupied" then "layout".
         let mut rest = text;
@@ -102,6 +114,7 @@ impl ShellState {
         }
         Some(Self {
             current: current.min(workspaces.len() - 1),
+            launcher_toggle,
             workspaces,
         })
     }
@@ -154,6 +167,7 @@ mod tests {
     fn sample() -> ShellState {
         ShellState {
             current: 2,
+            launcher_toggle: 7,
             workspaces: vec![
                 WorkspaceState {
                     occupied: true,
@@ -177,7 +191,7 @@ mod tests {
         let json = state.to_json();
         assert_eq!(
             json,
-            "{\"current\":2,\"workspaces\":[\
+            "{\"current\":2,\"launcher_toggle\":7,\"workspaces\":[\
              {\"occupied\":true,\"layout\":\"floating\"},\
              {\"occupied\":false,\"layout\":\"tiling\"},\
              {\"occupied\":true,\"layout\":\"fullscreen\"}]}"

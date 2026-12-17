@@ -20,6 +20,7 @@ mod config;
 mod grabs;
 mod handlers;
 mod input;
+mod launcher;
 mod shell;
 mod state;
 mod state_file;
@@ -46,6 +47,7 @@ Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
 Keybinds: Super+Return launch terminal, Super+Shift+Q quit,
 Super+1..9 switch workspace (番線), Super+Shift+1..9 move window there,
 Super+T cycle layout floating/tiling/fullscreen (config: layout_cycle_key),
+Super+D toggle launcher (config: launcher_key),
 Ctrl+Alt+F1..F12 switch VT (udev backend).";
 
 struct Args {
@@ -139,7 +141,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.socket_name
     );
     eprintln!(
-        "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+Shift+Q: quit"
+        "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+D: launcher   Super+Shift+Q: quit"
     );
 
     // Input method environment for child processes (terminal, shell,

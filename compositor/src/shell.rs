@@ -1,21 +1,29 @@
-//! The Gauge OS shell: minimal 発車標 (departure-board) bar.
+//! The Gauge OS shell: 発車標 (departure-board) bar and launcher （発車）.
 //!
 //! Runs as a separate process (`gauge-comp shell`, spawned by the
 //! compositor) so a shell crash never takes windows down. It is a
-//! plain wlr-layer-shell client: anchored to the top (or bottom)
-//! edge, exclusive zone = bar height, keyboard interactivity `none`
-//! (never steals focus).
+//! plain wlr-layer-shell client with two surfaces:
 //!
-//! Display: 番線 numbers 1..N (current highlighted, occupied marked
-//! with a dot), the current 番線's layout mode as a symbol
-//! (□ floating / 田 tiling / ■ fullscreen), and a HH:MM clock.
-//! Black background, LED orange foreground, drawn with a built-in
-//! bitmap font so no font files are needed.
+//! - the bar: anchored to the top (or bottom) edge, exclusive zone =
+//!   bar height, keyboard interactivity `none` (never steals focus).
+//!   Shows 番線 numbers 1..N (current highlighted, occupied marked
+//!   with a dot), the current 番線's layout mode as a symbol
+//!   (□ floating / 田 tiling / ■ fullscreen), and a HH:MM clock.
+//! - the launcher （発車）: a full-output overlay opened with Super+D,
+//!   exclusive keyboard focus, search + application list from
+//!   `.desktop` files (see `crate::launcher`). Enter launches, Esc
+//!   closes. Search input is ASCII for now; IME search is future
+//!   work.
+//!
+//! Black background, LED orange foreground. The bar is drawn with a
+//! built-in bitmap font; the launcher uses a system font (IPAexGothic
+//! / Noto CJK / DejaVu) via fontdue when one is found, falling back
+//! to the bitmap font.
 //!
 //! State comes from the compositor via
 //! `$XDG_RUNTIME_DIR/gauge/state.json` (see `crate::state_file`),
-//! polled a few times a second. This is a stopgap until a real
-//! shell protocol exists.
+//! polled a few times a second; Super+D arrives as a counter in that
+//! file. This is a stopgap until a real shell protocol exists.
 
 use std::{
     io::Write,
@@ -27,14 +35,15 @@ use smithay::reexports::rustix;
 use wayland_client::{
     Connection, Dispatch, EventQueue, QueueHandle, delegate_noop,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_output, wl_registry, wl_shm, wl_shm_pool,
-        wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry,
+        wl_seat, wl_shm, wl_shm_pool, wl_surface,
     },
 };
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
     config::{BarPosition, Config, LayoutMode},
+    launcher::LauncherState,
     state_file::{ShellState, read_state, state_file_path},
 };
 
@@ -48,7 +57,8 @@ pub const COLOR_LED: u32 = 0xFFFF_8000;
 pub const COLOR_DIM: u32 = 0xFF7A_3D00;
 pub const COLOR_DARK: u32 = 0xFF1A_0D00;
 
-/// 5x7 bitmap glyphs for digits and colon. Rows top to bottom,
+/// 5x7 bitmap glyphs (digits, colon, ASCII capitals/symbols for
+/// the launcher's no-system-font fallback). Rows top to bottom,
 /// bit 4 = leftmost pixel.
 fn glyph(ch: char) -> Option<[u8; 7]> {
     Some(match ch {
@@ -63,6 +73,42 @@ fn glyph(ch: char) -> Option<[u8; 7]> {
         '8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
         '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
+        'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
+        'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
+        'D' => [0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C],
+        'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
+        'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
+        'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
+        'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
+        'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
+        'J' => [0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C],
+        'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
+        'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
+        'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
+        'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
+        'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
+        'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
+        'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
+        'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
+        'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
+        'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
+        'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x0A, 0x04, 0x04, 0x04, 0x0A, 0x11],
+        'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
+        '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        '/' => [0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10],
+        '>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         _ => return None,
     })
 }
@@ -252,8 +298,457 @@ pub fn clock_string() -> String {
 }
 
 // ---------------------------------------------------------------------
+// Text rendering for the launcher (system font, bitmap fallback)
+// ---------------------------------------------------------------------
+
+/// Font files tried, in order, for launcher text. Japanese fonts
+/// first (app names may be Japanese), then common Latin fonts.
+/// `$GAUGE_FONT` overrides the search.
+const FONT_CANDIDATES: &[&str] = &[
+    "/usr/share/fonts/opentype/ipaexfont-gothic/ipaexg.ttf",
+    "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansJP-Regular.otf",
+    "/usr/share/fonts/truetype/noto/NotoSansJP-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+];
+
+/// File names searched for under `/usr/share/fonts` when none of the
+/// known paths exist (distribution layouts vary).
+const FONT_FILE_NAMES: &[&str] = &[
+    "ipaexg.ttf",
+    "fonts-japanese-gothic.ttf",
+    "NotoSansCJK-Regular.ttc",
+    "NotoSansJP-Regular.otf",
+    "DejaVuSans.ttf",
+    "LiberationSans-Regular.ttf",
+];
+
+/// Load a system font for the launcher, or `None` to use the
+/// built-in bitmap font.
+pub fn load_font() -> Option<fontdue::Font> {
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(path) = std::env::var("GAUGE_FONT")
+        && !path.is_empty()
+    {
+        candidates.push(path.into());
+    }
+    candidates.extend(FONT_CANDIDATES.iter().map(std::path::PathBuf::from));
+    for path in &candidates {
+        if let Some(font) = load_font_file(path) {
+            eprintln!("gauge-shell: launcher font {}", path.display());
+            return Some(font);
+        }
+    }
+    // Fall back to searching the font tree by file name.
+    for name in FONT_FILE_NAMES {
+        if let Some(path) = find_font_file(std::path::Path::new("/usr/share/fonts"), name, 4)
+            && let Some(font) = load_font_file(&path)
+        {
+            eprintln!("gauge-shell: launcher font {}", path.display());
+            return Some(font);
+        }
+    }
+    None
+}
+
+fn load_font_file(path: &std::path::Path) -> Option<fontdue::Font> {
+    let bytes = std::fs::read(path).ok()?;
+    fontdue::Font::from_bytes(
+        bytes,
+        fontdue::FontSettings {
+            collection_index: 0,
+            scale: 40.0,
+            ..Default::default()
+        },
+    )
+    .ok()
+}
+
+fn find_font_file(dir: &std::path::Path, name: &str, depth: u32) -> Option<std::path::PathBuf> {
+    if depth == 0 {
+        return None;
+    }
+    let mut subdirs = Vec::new();
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        } else if path.file_name().is_some_and(|file| file == name) {
+            return Some(path);
+        }
+    }
+    subdirs
+        .iter()
+        .find_map(|subdir| find_font_file(subdir, name, depth - 1))
+}
+
+/// Width of `text` at `px`, with the system font or the bitmap font.
+pub fn text_width(font: Option<&fontdue::Font>, text: &str, px: f32) -> u32 {
+    match font {
+        Some(font) => text
+            .chars()
+            .map(|ch| font.metrics(ch, px).advance_width)
+            .sum::<f32>()
+            .ceil() as u32,
+        None => text.chars().count() as u32 * 6 * bitmap_scale(px),
+    }
+}
+
+fn bitmap_scale(px: f32) -> u32 {
+    ((px / 7.0).round() as u32).clamp(1, 3)
+}
+
+impl Canvas {
+    fn with_background(width: u32, height: u32, background: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![background; (width * height) as usize],
+        }
+    }
+
+    /// Alpha-blend `color` over the pixel at (x, y) with `coverage`
+    /// 0..=255 (font rasterization output).
+    fn blend_pixel(&mut self, x: i32, y: i32, color: u32, coverage: u8) {
+        if coverage == 0 || x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let index = (y as u32 * self.width + x as u32) as usize;
+        let bg = self.pixels[index];
+        let blend = |fg: u32, bg: u32| -> u32 {
+            (fg * coverage as u32 + bg * (255 - coverage as u32)) / 255
+        };
+        let r = blend((color >> 16) & 0xFF, (bg >> 16) & 0xFF);
+        let g = blend((color >> 8) & 0xFF, (bg >> 8) & 0xFF);
+        let b = blend(color & 0xFF, bg & 0xFF);
+        let a = ((color >> 24) & 0xFF).max((bg >> 24) & 0xFF);
+        self.pixels[index] = (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    /// Draw text with its baseline at `baseline`, truncating with an
+    /// ellipsis to `max_width`. Returns the width used.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_text_any(
+        &mut self,
+        font: Option<&fontdue::Font>,
+        x: u32,
+        baseline: u32,
+        px: f32,
+        text: &str,
+        color: u32,
+        max_width: u32,
+    ) -> u32 {
+        if max_width == 0 || text.is_empty() {
+            return 0;
+        }
+        let mut display = text.to_string();
+        if text_width(font, &display, px) > max_width {
+            let ellipsis = "…";
+            while !display.is_empty()
+                && text_width(font, &format!("{display}{ellipsis}"), px) > max_width
+            {
+                display.pop();
+            }
+            display.push_str(ellipsis);
+        }
+        match font {
+            Some(font) => {
+                let mut pen_x = x as f32;
+                for ch in display.chars() {
+                    let (metrics, coverage) = font.rasterize(ch, px);
+                    let left = pen_x as i32 + metrics.xmin;
+                    let top = baseline as i32 - metrics.height as i32 - metrics.ymin;
+                    for row in 0..metrics.height {
+                        for col in 0..metrics.width {
+                            self.blend_pixel(
+                                left + col as i32,
+                                top + row as i32,
+                                color,
+                                coverage[row * metrics.width + col],
+                            );
+                        }
+                    }
+                    pen_x += metrics.advance_width;
+                }
+                (pen_x - x as f32).ceil() as u32
+            }
+            None => {
+                let scale = bitmap_scale(px);
+                let top = baseline.saturating_sub(7 * scale);
+                let mut pen_x = x;
+                for ch in display.chars() {
+                    if ch == ' ' {
+                        // blank cell
+                    } else if let Some(rows) = glyph(ch.to_ascii_uppercase()) {
+                        for (row, bits) in rows.iter().enumerate() {
+                            for col in 0..5 {
+                                if bits & (1 << (4 - col)) != 0 {
+                                    self.fill_rect(
+                                        pen_x + col * scale,
+                                        top + row as u32 * scale,
+                                        scale,
+                                        scale,
+                                        color,
+                                    );
+                                }
+                            }
+                        }
+                    } else {
+                        // Unknown glyph (e.g. Japanese without a
+                        // system font): hollow box.
+                        let size = 7 * scale;
+                        self.fill_rect(pen_x, top, 5 * scale, scale, color);
+                        self.fill_rect(pen_x, top + size - scale, 5 * scale, scale, color);
+                        self.fill_rect(pen_x, top, scale, size, color);
+                        self.fill_rect(pen_x + 4 * scale, top, scale, size, color);
+                    }
+                    pen_x += 6 * scale;
+                }
+                pen_x - x
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------
+// Launcher （発車） drawing
+// ---------------------------------------------------------------------
+
+/// Rows shown at once in the launcher list.
+pub const LAUNCHER_MAX_ROWS: usize = 10;
+const LAUNCHER_ROW_HEIGHT: u32 = 36;
+const LAUNCHER_HEADER_HEIGHT: u32 = 46;
+const LAUNCHER_SEARCH_HEIGHT: u32 = 48;
+const LAUNCHER_FOOTER_HEIGHT: u32 = 30;
+const LAUNCHER_PADDING: u32 = 20;
+
+/// Geometry of the launcher panel, shared by drawing and click
+/// hit-testing. All values are in surface (full-output) coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LauncherLayout {
+    pub panel_x: u32,
+    pub panel_y: u32,
+    pub panel_width: u32,
+    pub panel_height: u32,
+    pub rows_y: u32,
+    pub rows_visible: usize,
+}
+
+pub fn launcher_layout(width: u32, height: u32) -> LauncherLayout {
+    let panel_width = 680.min(width.saturating_sub(32)).max(200.min(width));
+    let fixed =
+        LAUNCHER_HEADER_HEIGHT + LAUNCHER_SEARCH_HEIGHT + LAUNCHER_FOOTER_HEIGHT + LAUNCHER_PADDING;
+    let rows_visible = ((height.saturating_sub(fixed + 32)) / LAUNCHER_ROW_HEIGHT)
+        .clamp(1, LAUNCHER_MAX_ROWS as u32) as usize;
+    let panel_height = fixed + rows_visible as u32 * LAUNCHER_ROW_HEIGHT;
+    LauncherLayout {
+        panel_x: width.saturating_sub(panel_width) / 2,
+        panel_y: height.saturating_sub(panel_height) / 3,
+        panel_width,
+        panel_height,
+        rows_y: height.saturating_sub(panel_height) / 3
+            + LAUNCHER_HEADER_HEIGHT
+            + LAUNCHER_SEARCH_HEIGHT,
+        rows_visible,
+    }
+}
+
+impl LauncherLayout {
+    /// Row position (within the visible window) at `y`, if any.
+    pub fn row_at(&self, x: f64, y: f64) -> Option<usize> {
+        if x < self.panel_x as f64 || x >= (self.panel_x + self.panel_width) as f64 {
+            return None;
+        }
+        if y < self.rows_y as f64 {
+            return None;
+        }
+        let row = ((y - self.rows_y as f64) / LAUNCHER_ROW_HEIGHT as f64) as usize;
+        (row < self.rows_visible).then_some(row)
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.panel_x as f64
+            && x < (self.panel_x + self.panel_width) as f64
+            && y >= self.panel_y as f64
+            && y < (self.panel_y + self.panel_height) as f64
+    }
+}
+
+/// Render the launcher overlay into an ARGB8888 pixel buffer.
+/// The area outside the panel is translucent black.
+pub fn draw_launcher(
+    width: u32,
+    height: u32,
+    state: &LauncherState,
+    font: Option<&fontdue::Font>,
+    clock: &str,
+) -> Vec<u32> {
+    let mut canvas = Canvas::with_background(width, height, 0x9900_0000);
+    if width == 0 || height == 0 {
+        return canvas.pixels;
+    }
+    let layout = launcher_layout(width, height);
+    let (px, py, pw, ph) = (
+        layout.panel_x,
+        layout.panel_y,
+        layout.panel_width,
+        layout.panel_height,
+    );
+
+    // Panel: black with an LED-orange border, departure-board style.
+    canvas.fill_rect(px, py, pw, ph, COLOR_BG);
+    canvas.fill_rect(px, py, pw, 2, COLOR_LED);
+    canvas.fill_rect(px, py + ph - 2, pw, 2, COLOR_LED);
+    canvas.fill_rect(px, py, 2, ph, COLOR_LED);
+    canvas.fill_rect(px + pw - 2, py, 2, ph, COLOR_LED);
+
+    let inner_x = px + LAUNCHER_PADDING;
+    let inner_width = pw - LAUNCHER_PADDING * 2;
+
+    // Header: 発車標 + clock.
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + 32,
+        22.0,
+        "発車標 DEPARTURES",
+        COLOR_LED,
+        inner_width,
+    );
+    let clock_width = text_width(font, clock, 20.0);
+    canvas.draw_text_any(
+        font,
+        px + pw - LAUNCHER_PADDING - clock_width,
+        py + 32,
+        20.0,
+        clock,
+        COLOR_LED,
+        clock_width,
+    );
+    canvas.fill_rect(
+        inner_x,
+        py + LAUNCHER_HEADER_HEIGHT - 6,
+        inner_width,
+        1,
+        COLOR_DIM,
+    );
+
+    // Search box: "> query" with a block cursor.
+    let search_y = py + LAUNCHER_HEADER_HEIGHT;
+    let search_baseline = search_y + 34;
+    let prompt = "> ";
+    let prompt_width = canvas.draw_text_any(
+        font,
+        inner_x,
+        search_baseline,
+        22.0,
+        prompt,
+        COLOR_LED,
+        inner_width,
+    );
+    let query_width = canvas.draw_text_any(
+        font,
+        inner_x + prompt_width,
+        search_baseline,
+        22.0,
+        &state.query,
+        COLOR_LED,
+        inner_width.saturating_sub(prompt_width + 14),
+    );
+    canvas.fill_rect(
+        inner_x + prompt_width + query_width + 2,
+        search_baseline - 18,
+        10,
+        22,
+        COLOR_LED,
+    );
+    canvas.fill_rect(
+        inner_x,
+        search_y + LAUNCHER_SEARCH_HEIGHT - 6,
+        inner_width,
+        1,
+        COLOR_DIM,
+    );
+
+    // Application rows.
+    let (_start, visible) = state.visible(layout.rows_visible);
+    if visible.is_empty() {
+        canvas.draw_text_any(
+            font,
+            inner_x,
+            layout.rows_y + 26,
+            18.0,
+            "該当なし NO MATCH",
+            COLOR_DIM,
+            inner_width,
+        );
+    }
+    for (row, (position, entry)) in visible.iter().enumerate() {
+        let row_y = layout.rows_y + row as u32 * LAUNCHER_ROW_HEIGHT;
+        let selected = *position == state.selected;
+        if selected {
+            canvas.fill_rect(px + 2, row_y, pw - 4, LAUNCHER_ROW_HEIGHT, COLOR_LED);
+        }
+        let name_color = if selected { COLOR_DARK } else { COLOR_LED };
+        let comment_color = if selected { COLOR_DARK } else { COLOR_DIM };
+        let baseline = row_y + 25;
+        // Comment on the right, truncated; name gets the rest.
+        let comment_max = inner_width / 2;
+        let comment_width = if entry.comment.is_empty() {
+            0
+        } else {
+            text_width(font, &entry.comment, 15.0).min(comment_max)
+        };
+        let name_max = inner_width.saturating_sub(comment_width + 16);
+        canvas.draw_text_any(
+            font,
+            inner_x,
+            baseline,
+            19.0,
+            &entry.name,
+            name_color,
+            name_max,
+        );
+        if comment_width > 0 {
+            canvas.draw_text_any(
+                font,
+                px + pw - LAUNCHER_PADDING - comment_width,
+                baseline,
+                15.0,
+                &entry.comment,
+                comment_color,
+                comment_max,
+            );
+        }
+    }
+
+    // Footer hints.
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + ph - 10,
+        14.0,
+        "Enter: 発車    Esc: 閉じる    ↑↓: 選択",
+        COLOR_DIM,
+        inner_width,
+    );
+
+    canvas.pixels
+}
+
+// ---------------------------------------------------------------------
 // Wayland client
 // ---------------------------------------------------------------------
+
+/// Which layer surface an event belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WindowKind {
+    Bar,
+    Launcher,
+}
 
 struct BufferSlot {
     buffer: Option<wl_buffer::WlBuffer>,
@@ -262,17 +757,27 @@ struct BufferSlot {
     height: u32,
 }
 
-struct Shell {
-    compositor: Option<wl_compositor::WlCompositor>,
-    shm: Option<wl_shm::WlShm>,
-    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
-    surface: Option<wl_surface::WlSurface>,
-    layer_surface: Option<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1>,
+impl BufferSlot {
+    fn new() -> Self {
+        Self {
+            buffer: None,
+            busy: false,
+            width: 0,
+            height: 0,
+        }
+    }
+}
+
+/// One layer surface (bar or launcher) with its shm buffers.
+struct LayerWindow {
+    surface: wl_surface::WlSurface,
+    layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     width: u32,
     height: u32,
     configured: bool,
     closed: bool,
     frame_pending: bool,
+    dirty: bool,
     buffers: [BufferSlot; 2],
     /// Temp files backing the shm pools (one per buffer slot, so
     /// rewriting one never disturbs a buffer the compositor is
@@ -280,60 +785,67 @@ struct Shell {
     backing: [Option<std::fs::File>; 2],
 }
 
-impl Shell {
-    fn new() -> Self {
+impl LayerWindow {
+    fn new(
+        surface: wl_surface::WlSurface,
+        layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        height: u32,
+    ) -> Self {
         Self {
-            compositor: None,
-            shm: None,
-            layer_shell: None,
-            surface: None,
-            layer_surface: None,
+            surface,
+            layer_surface,
             width: 0,
-            height: 0,
+            height,
             configured: false,
             closed: false,
             frame_pending: false,
-            buffers: [
-                BufferSlot {
-                    buffer: None,
-                    busy: false,
-                    width: 0,
-                    height: 0,
-                },
-                BufferSlot {
-                    buffer: None,
-                    busy: false,
-                    width: 0,
-                    height: 0,
-                },
-            ],
+            dirty: true,
+            buffers: [BufferSlot::new(), BufferSlot::new()],
             backing: [None, None],
         }
     }
 
-    fn draw(&mut self, qh: &QueueHandle<Self>, state: &ShellState, clock: &str) {
+    fn destroy(&mut self) {
+        self.layer_surface.destroy();
+        self.surface.destroy();
+        for slot in &mut self.buffers {
+            if let Some(buffer) = slot.buffer.take() {
+                buffer.destroy();
+            }
+        }
+    }
+
+    /// Write `pixels` into a free shm buffer and commit.
+    fn present(
+        &mut self,
+        kind: WindowKind,
+        shm: &wl_shm::WlShm,
+        qh: &QueueHandle<Shell>,
+        pixels: &[u32],
+    ) {
         if !self.configured || self.width == 0 || self.height == 0 {
             return;
         }
         let (width, height) = (self.width, self.height);
-        let pixels = draw_bar(width, height, state, clock);
-
-        // Pick a free buffer slot.
         let Some(slot_index) = self.buffers.iter().position(|slot| !slot.busy) else {
             return; // both busy; next frame callback will retry
         };
 
-        // (Re)write the backing file and (re)create the buffer if the
-        // size changed.
         let stride = width * 4;
         let size = (stride * height) as usize;
         let mut bytes = Vec::with_capacity(size);
-        for pixel in &pixels {
+        for pixel in pixels.iter().take((width * height) as usize) {
             bytes.extend_from_slice(&pixel.to_le_bytes());
         }
+        bytes.resize(size, 0);
+
         if self.backing[slot_index].is_none() {
             let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
-            let path = format!("{dir}/gauge-bar-{}-{slot_index}.shm", std::process::id());
+            let name = match kind {
+                WindowKind::Bar => "bar",
+                WindowKind::Launcher => "launcher",
+            };
+            let path = format!("{dir}/gauge-{name}-{}-{slot_index}.shm", std::process::id());
             match std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
@@ -366,7 +878,6 @@ impl Shell {
             if let Some(old) = slot.buffer.take() {
                 old.destroy();
             }
-            let Some(shm) = &self.shm else { return };
             let pool = shm.create_pool(file.as_fd(), size as i32, qh, ());
             let buffer = pool.create_buffer(
                 0,
@@ -375,7 +886,7 @@ impl Shell {
                 stride as i32,
                 wl_shm::Format::Argb8888,
                 qh,
-                slot_index,
+                (kind, slot_index),
             );
             pool.destroy();
             slot.buffer = Some(buffer);
@@ -385,13 +896,224 @@ impl Shell {
         slot.busy = true;
         let buffer = slot.buffer.clone().unwrap();
 
-        let surface = self.surface.as_ref().unwrap();
-        surface.attach(Some(&buffer), 0, 0);
-        surface.damage_buffer(0, 0, width as i32, height as i32);
-        surface.frame(qh, ());
+        self.surface.attach(Some(&buffer), 0, 0);
+        self.surface
+            .damage_buffer(0, 0, width as i32, height as i32);
+        self.surface.frame(qh, kind);
         self.frame_pending = true;
-        surface.commit();
+        self.dirty = false;
+        self.surface.commit();
     }
+}
+
+struct Shell {
+    compositor: Option<wl_compositor::WlCompositor>,
+    shm: Option<wl_shm::WlShm>,
+    layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
+    seat: Option<wl_seat::WlSeat>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    bar: Option<LayerWindow>,
+    launcher: Option<LayerWindow>,
+    launcher_state: Option<LauncherState>,
+    /// System font for the launcher; `None` = bitmap fallback.
+    font: Option<fontdue::Font>,
+    /// Terminal command from the config, for `Terminal=true` apps.
+    terminal: Option<String>,
+    /// xkb modifier mask from the last wl_keyboard modifiers event.
+    modifiers: u32,
+    pointer_pos: (f64, f64),
+    pointer_on_launcher: bool,
+    /// Key currently held for auto-repeat, and when it next repeats.
+    repeat: Option<(u32, Instant)>,
+    /// Set by input handlers; acted on in the main loop (launching /
+    /// closing needs the queue handle).
+    pending_launch: bool,
+    pending_close_launcher: bool,
+}
+
+impl Shell {
+    fn new(terminal: Option<String>) -> Self {
+        Self {
+            compositor: None,
+            shm: None,
+            layer_shell: None,
+            seat: None,
+            keyboard: None,
+            pointer: None,
+            bar: None,
+            launcher: None,
+            launcher_state: None,
+            font: None,
+            terminal,
+            modifiers: 0,
+            pointer_pos: (0.0, 0.0),
+            pointer_on_launcher: false,
+            repeat: None,
+            pending_launch: false,
+            pending_close_launcher: false,
+        }
+    }
+
+    fn window_mut(&mut self, kind: WindowKind) -> Option<&mut LayerWindow> {
+        match kind {
+            WindowKind::Bar => self.bar.as_mut(),
+            WindowKind::Launcher => self.launcher.as_mut(),
+        }
+    }
+
+    fn mark_launcher_dirty(&mut self) {
+        if let Some(window) = &mut self.launcher {
+            window.dirty = true;
+        }
+    }
+
+    /// Handle one key press while the launcher is open.
+    /// Returns true if the key is repeatable (chars, Backspace, arrows).
+    fn launcher_key(&mut self, keycode: u32) -> bool {
+        let shift = self.modifiers & MOD_SHIFT != 0;
+        let ctrl = self.modifiers & MOD_CTRL != 0;
+        match keycode {
+            KEY_ESC => {
+                self.pending_close_launcher = true;
+                false
+            }
+            KEY_ENTER | KEY_KP_ENTER => {
+                self.pending_launch = true;
+                false
+            }
+            KEY_BACKSPACE => {
+                if let Some(state) = &mut self.launcher_state {
+                    state.backspace();
+                }
+                self.mark_launcher_dirty();
+                true
+            }
+            KEY_UP => {
+                if let Some(state) = &mut self.launcher_state {
+                    state.move_selection(-1);
+                }
+                self.mark_launcher_dirty();
+                true
+            }
+            KEY_DOWN | KEY_TAB => {
+                if let Some(state) = &mut self.launcher_state {
+                    state.move_selection(1);
+                }
+                self.mark_launcher_dirty();
+                true
+            }
+            _ if ctrl => {
+                // Ctrl+N / Ctrl+P move, Ctrl+U clears the query.
+                match keycode_to_char(keycode, false) {
+                    Some('n') => {
+                        if let Some(state) = &mut self.launcher_state {
+                            state.move_selection(1);
+                        }
+                        self.mark_launcher_dirty();
+                        true
+                    }
+                    Some('p') => {
+                        if let Some(state) = &mut self.launcher_state {
+                            state.move_selection(-1);
+                        }
+                        self.mark_launcher_dirty();
+                        true
+                    }
+                    Some('u') => {
+                        if let Some(state) = &mut self.launcher_state {
+                            state.clear_query();
+                        }
+                        self.mark_launcher_dirty();
+                        false
+                    }
+                    _ => false,
+                }
+            }
+            _ => match keycode_to_char(keycode, shift) {
+                Some(ch) => {
+                    if let Some(state) = &mut self.launcher_state {
+                        state.push_char(ch);
+                    }
+                    self.mark_launcher_dirty();
+                    true
+                }
+                None => false,
+            },
+        }
+    }
+}
+
+// xkb modifier bits in the wl_keyboard modifiers event (standard
+// xkbcommon modifier indices: Shift, Lock, Control, Mod1, ...).
+const MOD_SHIFT: u32 = 1 << 0;
+const MOD_CTRL: u32 = 1 << 2;
+
+// evdev keycodes (wl_keyboard key events carry these directly).
+const KEY_ESC: u32 = 1;
+const KEY_BACKSPACE: u32 = 14;
+const KEY_TAB: u32 = 15;
+const KEY_ENTER: u32 = 28;
+const KEY_KP_ENTER: u32 = 96;
+const KEY_UP: u32 = 103;
+const KEY_DOWN: u32 = 108;
+
+/// Map an evdev keycode to a character (US layout; letters and digits
+/// sit in the same positions on a Japanese layout). Japanese IME
+/// search is future work — the launcher search is ASCII for now.
+pub fn keycode_to_char(keycode: u32, shift: bool) -> Option<char> {
+    let (plain, shifted) = match keycode {
+        2 => ('1', '!'),
+        3 => ('2', '@'),
+        4 => ('3', '#'),
+        5 => ('4', '$'),
+        6 => ('5', '%'),
+        7 => ('6', '^'),
+        8 => ('7', '&'),
+        9 => ('8', '*'),
+        10 => ('9', '('),
+        11 => ('0', ')'),
+        12 => ('-', '_'),
+        13 => ('=', '+'),
+        16 => ('q', 'Q'),
+        17 => ('w', 'W'),
+        18 => ('e', 'E'),
+        19 => ('r', 'R'),
+        20 => ('t', 'T'),
+        21 => ('y', 'Y'),
+        22 => ('u', 'U'),
+        23 => ('i', 'I'),
+        24 => ('o', 'O'),
+        25 => ('p', 'P'),
+        26 => ('[', '{'),
+        27 => (']', '}'),
+        30 => ('a', 'A'),
+        31 => ('s', 'S'),
+        32 => ('d', 'D'),
+        33 => ('f', 'F'),
+        34 => ('g', 'G'),
+        35 => ('h', 'H'),
+        36 => ('j', 'J'),
+        37 => ('k', 'K'),
+        38 => ('l', 'L'),
+        39 => (';', ':'),
+        40 => ('\'', '"'),
+        41 => ('`', '~'),
+        43 => ('\\', '|'),
+        44 => ('z', 'Z'),
+        45 => ('x', 'X'),
+        46 => ('c', 'C'),
+        47 => ('v', 'V'),
+        48 => ('b', 'B'),
+        49 => ('n', 'N'),
+        50 => ('m', 'M'),
+        51 => (',', '<'),
+        52 => ('.', '>'),
+        53 => ('/', '?'),
+        57 => (' ', ' '),
+        _ => return None,
+    };
+    Some(if shift { shifted } else { plain })
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for Shell {
@@ -419,18 +1141,179 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Shell {
                 "zwlr_layer_shell_v1" => {
                     state.layer_shell = Some(registry.bind(name, version.min(5), qh, ()));
                 }
+                "wl_seat" => {
+                    state.seat = Some(registry.bind(name, version.min(7), qh, ()));
+                }
                 _ => {}
             }
         }
     }
 }
 
-impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Shell {
+impl Dispatch<wl_seat::WlSeat, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        seat: &wl_seat::WlSeat,
+        event: wl_seat::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wl_seat::Event::Capabilities { capabilities } = event {
+            use wayland_client::WEnum;
+            if let WEnum::Value(capabilities) = capabilities {
+                if capabilities.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none()
+                {
+                    state.keyboard = Some(seat.get_keyboard(qh, ()));
+                }
+                if capabilities.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                    state.pointer = Some(seat.get_pointer(qh, ()));
+                }
+            }
+        }
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _keyboard: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => {
+                use wayland_client::WEnum;
+                if state.launcher.is_none() {
+                    return;
+                }
+                match key_state {
+                    WEnum::Value(wl_keyboard::KeyState::Pressed) => {
+                        if state.launcher_key(key) {
+                            state.repeat = Some((key, Instant::now() + Duration::from_millis(400)));
+                        } else {
+                            state.repeat = None;
+                        }
+                    }
+                    WEnum::Value(wl_keyboard::KeyState::Released)
+                        if state.repeat.is_some_and(|(held, _)| held == key) =>
+                    {
+                        state.repeat = None;
+                    }
+                    _ => {}
+                }
+            }
+            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+                state.modifiers = mods_depressed;
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                state.repeat = None;
+                state.modifiers = 0;
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
+    fn event(
+        state: &mut Self,
+        _pointer: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _qh: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                surface,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_on_launcher = state
+                    .launcher
+                    .as_ref()
+                    .is_some_and(|window| window.surface == surface);
+                state.pointer_pos = (surface_x, surface_y);
+            }
+            wl_pointer::Event::Leave { .. } => {
+                state.pointer_on_launcher = false;
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_pos = (surface_x, surface_y);
+                // Hover selects the row under the pointer.
+                if state.pointer_on_launcher
+                    && let Some(window) = &state.launcher
+                    && let Some(launcher_state) = &mut state.launcher_state
+                {
+                    let layout = launcher_layout(window.width, window.height);
+                    if let Some(row) = layout.row_at(surface_x, surface_y) {
+                        let (start, _) = launcher_state.visible(layout.rows_visible);
+                        let position = start + row;
+                        if position != launcher_state.selected
+                            && position < launcher_state.filtered.len()
+                        {
+                            launcher_state.select(position);
+                            state.mark_launcher_dirty();
+                        }
+                    }
+                }
+            }
+            wl_pointer::Event::Button {
+                button,
+                state: button_state,
+                ..
+            } => {
+                use wayland_client::WEnum;
+                const BTN_LEFT: u32 = 0x110;
+                if button != BTN_LEFT
+                    || button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
+                    || !state.pointer_on_launcher
+                {
+                    return;
+                }
+                let (x, y) = state.pointer_pos;
+                let Some(window) = &state.launcher else {
+                    return;
+                };
+                let layout = launcher_layout(window.width, window.height);
+                if !layout.contains(x, y) {
+                    state.pending_close_launcher = true;
+                    return;
+                }
+                if let Some(row) = layout.row_at(x, y)
+                    && let Some(launcher_state) = &mut state.launcher_state
+                {
+                    let (start, _) = launcher_state.visible(layout.rows_visible);
+                    let position = start + row;
+                    if position < launcher_state.filtered.len() {
+                        launcher_state.select(position);
+                        state.pending_launch = true;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, WindowKind> for Shell {
     fn event(
         state: &mut Self,
         layer_surface: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
-        _: &(),
+        kind: &WindowKind,
         _: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
@@ -440,51 +1323,63 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for Shell {
                 width,
                 height,
             } => {
-                if width > 0 {
-                    state.width = width;
+                if let Some(window) = state.window_mut(*kind) {
+                    if width > 0 {
+                        window.width = width;
+                    }
+                    if height > 0 {
+                        window.height = height;
+                    }
+                    window.configured = true;
+                    window.dirty = true;
                 }
-                if height > 0 {
-                    state.height = height;
-                }
-                state.configured = true;
                 layer_surface.ack_configure(serial);
             }
             zwlr_layer_surface_v1::Event::Closed => {
-                state.closed = true;
+                if let Some(window) = state.window_mut(*kind) {
+                    window.closed = true;
+                }
             }
             _ => {}
         }
     }
 }
 
-impl Dispatch<wl_buffer::WlBuffer, usize> for Shell {
+impl Dispatch<wl_buffer::WlBuffer, (WindowKind, usize)> for Shell {
     fn event(
         state: &mut Self,
         _buffer: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        slot_index: &usize,
+        (kind, slot_index): &(WindowKind, usize),
         _: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
         if let wl_buffer::Event::Release = event
-            && let Some(slot) = state.buffers.get_mut(*slot_index)
+            && let Some(window) = state.window_mut(*kind)
+            && let Some(slot) = window.buffers.get_mut(*slot_index)
         {
             slot.busy = false;
+            // A dirty window may have been waiting for a free buffer.
+            if window.dirty {
+                window.frame_pending = false;
+            }
         }
     }
 }
 
-impl Dispatch<wl_callback::WlCallback, ()> for Shell {
+impl Dispatch<wl_callback::WlCallback, WindowKind> for Shell {
     fn event(
         state: &mut Self,
         _callback: &wl_callback::WlCallback,
         event: wl_callback::Event,
-        _: &(),
+        kind: &WindowKind,
         _: &Connection,
         _qh: &QueueHandle<Self>,
     ) {
-        if let wl_callback::Event::Done { .. } = event {
-            state.frame_pending = false;
+        if let wl_callback::Event::Done { .. } = event
+            && let Some(window) = state.window_mut(*kind)
+        {
+            window.frame_pending = false;
         }
     }
 }
@@ -495,6 +1390,60 @@ delegate_noop!(Shell: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(Shell: ignore wl_surface::WlSurface);
 delegate_noop!(Shell: ignore wl_output::WlOutput);
 delegate_noop!(Shell: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+
+/// Open the launcher overlay: reload the application list (so newly
+/// installed apps appear), reset the search, and create an
+/// overlay-layer surface covering the output with exclusive keyboard
+/// focus.
+fn open_launcher(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+    let (Some(compositor), Some(layer_shell)) =
+        (shell.compositor.clone(), shell.layer_shell.clone())
+    else {
+        eprintln!("gauge-shell: cannot open launcher (missing globals)");
+        return;
+    };
+    let entries = crate::launcher::load_applications();
+    eprintln!("gauge-shell: launcher open ({} apps)", entries.len());
+    shell.launcher_state = Some(LauncherState::new(entries));
+    shell.repeat = None;
+    shell.pending_launch = false;
+    shell.pending_close_launcher = false;
+
+    let surface = compositor.create_surface(qh, ());
+    let layer_surface = layer_shell.get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "gauge-launcher".to_string(),
+        qh,
+        WindowKind::Launcher,
+    );
+    layer_surface.set_anchor(
+        zwlr_layer_surface_v1::Anchor::Top
+            | zwlr_layer_surface_v1::Anchor::Bottom
+            | zwlr_layer_surface_v1::Anchor::Left
+            | zwlr_layer_surface_v1::Anchor::Right,
+    );
+    layer_surface.set_size(0, 0);
+    // Ignore other surfaces' exclusive zones (cover the bar too).
+    layer_surface.set_exclusive_zone(-1);
+    layer_surface
+        .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
+    layer_surface.set_margin(0, 0, 0, 0);
+    surface.commit();
+    shell.launcher = Some(LayerWindow::new(surface, layer_surface, 0));
+}
+
+fn close_launcher(shell: &mut Shell) {
+    if let Some(mut window) = shell.launcher.take() {
+        window.destroy();
+    }
+    shell.launcher_state = None;
+    shell.repeat = None;
+    shell.pending_launch = false;
+    shell.pending_close_launcher = false;
+    shell.pointer_on_launcher = false;
+}
 
 /// Entry point for `gauge-comp shell`.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -509,8 +1458,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let display = connection.display();
     display.get_registry(&qh, ());
 
-    let mut shell = Shell::new();
+    let mut shell = Shell::new(config.terminal.clone());
+    shell.font = load_font();
+    if shell.font.is_none() {
+        eprintln!(
+            "gauge-shell: no system font found; launcher uses the bitmap font \
+             (install fonts-ipaexfont-gothic for Japanese app names)"
+        );
+    }
     // Roundtrip to collect globals.
+    event_queue.roundtrip(&mut shell)?;
+    // Second roundtrip so seat capabilities arrive and keyboard /
+    // pointer objects exist before the launcher can open.
     event_queue.roundtrip(&mut shell)?;
 
     let compositor = shell
@@ -521,9 +1480,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .layer_shell
         .clone()
         .ok_or("gauge-shell: compositor has no zwlr_layer_shell_v1")?;
-    if shell.shm.is_none() {
-        return Err("gauge-shell: no wl_shm global".into());
-    }
+    let shm = shell.shm.clone().ok_or("gauge-shell: no wl_shm global")?;
 
     let surface = compositor.create_surface(&qh, ());
     let layer_surface = layer_shell.get_layer_surface(
@@ -532,7 +1489,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         zwlr_layer_shell_v1::Layer::Top,
         "gauge-bar".to_string(),
         &qh,
-        (),
+        WindowKind::Bar,
     );
     let anchor = match position {
         BarPosition::Top => {
@@ -552,15 +1509,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
     layer_surface.set_margin(0, 0, 0, 0);
     surface.commit();
-
-    shell.surface = Some(surface);
-    shell.layer_surface = Some(layer_surface);
-    shell.height = bar_height;
+    shell.bar = Some(LayerWindow::new(surface, layer_surface, bar_height));
 
     let state_path = state_file_path();
     let mut current_state = read_state(&state_path).unwrap_or_default();
+    let mut seen_launcher_toggle = current_state.launcher_toggle;
     let mut current_clock = clock_string();
-    let mut dirty = true;
     let mut last_poll = Instant::now() - Duration::from_secs(1);
 
     eprintln!(
@@ -574,33 +1528,109 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if event_queue.dispatch_pending(&mut shell).is_err() {
             break; // compositor went away
         }
-        if shell.closed {
+        if shell.bar.as_ref().is_some_and(|bar| bar.closed) {
             break;
         }
+        if shell.launcher.as_ref().is_some_and(|window| window.closed) {
+            close_launcher(&mut shell);
+        }
         connection.flush()?;
+
+        // Launcher actions requested by input handlers.
+        if shell.pending_launch {
+            shell.pending_launch = false;
+            let entry = shell
+                .launcher_state
+                .as_ref()
+                .and_then(|state| state.selected_entry().cloned());
+            match entry {
+                Some(entry) => {
+                    match crate::launcher::launch(&entry, shell.terminal.as_deref()) {
+                        Ok(()) => eprintln!("gauge-shell: 発車 {}", entry.name),
+                        Err(err) => eprintln!("gauge-shell: {err}"),
+                    }
+                    close_launcher(&mut shell);
+                }
+                None => {
+                    // Nothing selected (no matches): stay open.
+                }
+            }
+        }
+        if shell.pending_close_launcher {
+            close_launcher(&mut shell);
+        }
+
+        // Key auto-repeat while the launcher is open.
+        if shell.launcher.is_some()
+            && let Some((keycode, next)) = shell.repeat
+            && Instant::now() >= next
+        {
+            shell.launcher_key(keycode);
+            if shell.repeat.is_some() {
+                shell.repeat = Some((keycode, Instant::now() + Duration::from_millis(50)));
+            }
+        }
 
         if last_poll.elapsed() >= Duration::from_millis(200) {
             last_poll = Instant::now();
             if let Some(state) = read_state(&state_path)
                 && state != current_state
             {
+                let workspace_changed = state.current != current_state.current;
                 current_state = state;
-                dirty = true;
+                if let Some(bar) = &mut shell.bar {
+                    bar.dirty = true;
+                }
+                if current_state.launcher_toggle != seen_launcher_toggle {
+                    seen_launcher_toggle = current_state.launcher_toggle;
+                    if shell.launcher.is_some() {
+                        close_launcher(&mut shell);
+                    } else {
+                        open_launcher(&mut shell, &qh);
+                    }
+                } else if workspace_changed && shell.launcher.is_some() {
+                    // 転線 while the launcher is open: close it so
+                    // focus lands on the new 番線.
+                    close_launcher(&mut shell);
+                }
             }
             let clock = clock_string();
             if clock != current_clock {
                 current_clock = clock;
-                dirty = true;
+                if let Some(bar) = &mut shell.bar {
+                    bar.dirty = true;
+                }
+                shell.mark_launcher_dirty();
             }
         }
 
-        if dirty && !shell.frame_pending {
-            shell.draw(&qh, &current_state, &current_clock);
-            dirty = false;
-            connection.flush()?;
+        // Redraw dirty windows.
+        if let Some(bar) = &mut shell.bar
+            && bar.dirty
+            && !bar.frame_pending
+        {
+            let pixels = draw_bar(bar.width, bar.height, &current_state, &current_clock);
+            bar.present(WindowKind::Bar, &shm, &qh, &pixels);
         }
+        if let Some(window) = &mut shell.launcher
+            && window.dirty
+            && !window.frame_pending
+            && let Some(launcher_state) = &shell.launcher_state
+        {
+            let pixels = draw_launcher(
+                window.width,
+                window.height,
+                launcher_state,
+                shell.font.as_ref(),
+                &current_clock,
+            );
+            window.present(WindowKind::Launcher, &shm, &qh, &pixels);
+        }
+        connection.flush()?;
 
         // Wait for events (or timeout to re-poll the state file).
+        // While a key is repeating, wake up sooner.
+        let timeout_ms = if shell.repeat.is_some() { 50 } else { 200 };
         let read_guard = event_queue.prepare_read();
         match read_guard {
             Some(guard) => {
@@ -612,7 +1642,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 )];
                 let timeout = rustix::time::Timespec {
                     tv_sec: 0,
-                    tv_nsec: 200_000_000,
+                    tv_nsec: timeout_ms * 1_000_000,
                 };
                 match rustix::event::poll(&mut poll_fds, Some(&timeout)) {
                     Ok(_) => {
@@ -642,6 +1672,7 @@ mod tests {
     fn state(current: usize, occupied: &[bool], layout: LayoutMode) -> ShellState {
         ShellState {
             current,
+            launcher_toggle: 0,
             workspaces: occupied
                 .iter()
                 .map(|&occupied| WorkspaceState { occupied, layout })
@@ -713,6 +1744,116 @@ mod tests {
         let center = (text_y + 3 * scale) * 640 + layout.mode_x + 3 * scale;
         assert_eq!(fullscreen[center as usize], COLOR_LED);
         assert_eq!(floating[center as usize], COLOR_BG);
+    }
+
+    #[test]
+    fn launcher_layout_centers_panel_and_hit_tests_rows() {
+        let layout = launcher_layout(1280, 720);
+        assert_eq!(layout.panel_width, 680);
+        assert_eq!(layout.panel_x, 300);
+        assert_eq!(layout.rows_visible, LAUNCHER_MAX_ROWS);
+        assert!(layout.contains(640.0, layout.panel_y as f64 + 10.0));
+        assert!(!layout.contains(10.0, 10.0));
+        let row0_y = layout.rows_y as f64 + 5.0;
+        assert_eq!(layout.row_at(640.0, row0_y), Some(0));
+        assert_eq!(
+            layout.row_at(640.0, row0_y + LAUNCHER_ROW_HEIGHT as f64),
+            Some(1)
+        );
+        assert_eq!(layout.row_at(10.0, row0_y), None);
+        // Small output: fewer rows, panel still fits.
+        let small = launcher_layout(800, 480);
+        assert!(small.rows_visible < LAUNCHER_MAX_ROWS);
+        assert!(small.panel_y + small.panel_height <= 480);
+    }
+
+    #[test]
+    fn launcher_draws_panel_rows_and_selection() {
+        use crate::launcher::AppEntry;
+        let entries = vec![
+            AppEntry {
+                name: "foot".to_string(),
+                comment: "terminal".to_string(),
+                exec: "foot".to_string(),
+                terminal: false,
+                id: "foot.desktop".to_string(),
+            },
+            AppEntry {
+                name: "xclock".to_string(),
+                comment: String::new(),
+                exec: "xclock".to_string(),
+                terminal: false,
+                id: "xclock.desktop".to_string(),
+            },
+        ];
+        let mut state = LauncherState::new(entries);
+        state.push_char('f');
+        // Bitmap fallback path (no system font).
+        let pixels = draw_launcher(1280, 720, &state, None, "12:34");
+        let at = |x: u32, y: u32| pixels[(y * 1280 + x) as usize];
+        // Outside the panel: translucent dim.
+        assert_eq!(at(0, 0), 0x9900_0000);
+        let layout = launcher_layout(1280, 720);
+        // Panel border is LED orange; interior is black.
+        assert_eq!(at(layout.panel_x, layout.panel_y), COLOR_LED);
+        // Selected row (foot, only match) is highlighted.
+        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), COLOR_LED);
+        // Optional visual check: GAUGE_RENDER_DUMP=/tmp/launcher.ppm
+        // cargo test launcher_draws -- --nocapture
+        if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP") {
+            let font = load_font();
+            let mut dump_state = LauncherState::new(vec![
+                AppEntry {
+                    name: "foot".to_string(),
+                    comment: "ターミナル".to_string(),
+                    exec: "foot".to_string(),
+                    terminal: false,
+                    id: "foot.desktop".to_string(),
+                },
+                AppEntry {
+                    name: "テキストエディタ".to_string(),
+                    comment: "テキストファイルを編集".to_string(),
+                    exec: "gedit".to_string(),
+                    terminal: false,
+                    id: "gedit.desktop".to_string(),
+                },
+                AppEntry {
+                    name: "xterm".to_string(),
+                    comment: "X11 terminal".to_string(),
+                    exec: "xterm".to_string(),
+                    terminal: false,
+                    id: "xterm.desktop".to_string(),
+                },
+            ]);
+            dump_state.push_char('t');
+            dump_state.push_char('e');
+            dump_state.move_selection(1);
+            let pixels = draw_launcher(1280, 720, &dump_state, font.as_ref(), "18:42");
+            let mut ppm = format!("P6\n1280 720\n255\n").into_bytes();
+            for pixel in &pixels {
+                // Composite over black for viewing.
+                let a = ((pixel >> 24) & 0xFF) as u32;
+                for shift in [16, 8, 0] {
+                    ppm.push((((pixel >> shift) & 0xFF) * a / 255) as u8);
+                }
+            }
+            std::fs::write(&path, ppm).unwrap();
+        }
+        // Empty result still draws without panicking.
+        state.push_char('z');
+        state.push_char('z');
+        let pixels = draw_launcher(1280, 720, &state, None, "12:34");
+        assert_eq!(pixels.len(), 1280 * 720);
+    }
+
+    #[test]
+    fn keycode_mapping() {
+        assert_eq!(keycode_to_char(33, false), Some('f'));
+        assert_eq!(keycode_to_char(33, true), Some('F'));
+        assert_eq!(keycode_to_char(2, true), Some('!'));
+        assert_eq!(keycode_to_char(57, false), Some(' '));
+        assert_eq!(keycode_to_char(1, false), None); // Esc
+        assert_eq!(keycode_to_char(103, false), None); // Up
     }
 
     #[test]

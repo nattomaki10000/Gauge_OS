@@ -18,7 +18,7 @@
 - [x] GitHub Actions でビルドしてバイナリ配布
 - [x] QEMU VM の sway 内で foot 表示を実地確認（2026-12-17）
 
-### Phase 1: MVP コンポジタ — 進行中 🚧
+### Phase 1: MVP コンポジタ — 完了 ✅
 
 - [x] udev/DRM バックエンド実装（TTY 直接起動、バックエンド選択、ソフトウェアカーソル、VT 切替対応）
 - [x] CI ビルド成功（Build #3、commit 9386b30）
@@ -49,12 +49,18 @@
       クリップボード／プライマリセレクション連携、DISPLAY 自動設定。
       設定 `xwayland = false` で無効化可。ゲスト側手順は
       VM-CHECKLIST.md §9）
-- [ ] **XWayland の VM 実地確認 ← いまここ**（Phase 1 最後の項目。
-      これが済めば Phase 1 完了）
+- [x] XWayland の VM 実地確認（2026-12-17 西村さん確認。xterm で
+      Ctrl+Space 日本語入力、クリップボード連携を確認。xterm の
+      日本語表示は LANG=C.UTF-8 と日本語フォント指定が必要）
 
-### Phase 2: 日常使用 — 未着手
+### Phase 2: 日常使用 — 進行中 🚧
 
-- [ ] gauge-shell の拡充（ランチャー／オーバービュー。発車標バーは Phase 1 で最小版）
+- [x] ランチャー（発車）実装（Super+D で発車標風オーバーレイ、検索＋
+      .desktop アプリ一覧、Enter で起動・Esc で閉じる。設定
+      `launcher_key = false` で無効化可。ゲスト側手順は
+      VM-CHECKLIST.md §10）
+- [ ] **ランチャーの VM 実地確認 ← いまここ**
+- [ ] gauge-shell の拡充（オーバービュー）
 - [ ] 通知（車内放送）、ロック（入庫）、スクリーンショット
 - [ ] 画面共有（portal）、音量・輝度・ネットワーク
 - [ ] 設定ファイル整備、自動起動、greetd ログインセッション

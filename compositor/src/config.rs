@@ -21,6 +21,7 @@
 //! input_method = true        # fcitx5（日本語入力）の自動起動
 //! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
 //! xwayland = true            # XWayland（X11アプリ互換）の自動起動
+//! launcher_key = true        # Super+D でランチャー（発車）を開閉
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -172,6 +173,10 @@ pub struct Config {
     /// if the `Xwayland` binary is not installed the compositor just
     /// logs a warning, clears `DISPLAY`, and keeps running.
     pub xwayland: bool,
+    /// Whether Super+D toggles the launcher （発車）. The launcher UI
+    /// lives in the shell process; the compositor only forwards the
+    /// toggle through the state file (see `crate::state_file`).
+    pub launcher_key: bool,
 }
 
 /// Default input method command.
@@ -205,6 +210,7 @@ impl Default for Config {
             input_method: true,
             input_method_command: DEFAULT_INPUT_METHOD_COMMAND.to_string(),
             xwayland: true,
+            launcher_key: true,
         }
     }
 }
@@ -293,6 +299,11 @@ impl Config {
                     "false" => self.xwayland = false,
                     _ => {}
                 },
+                "launcher_key" => match value {
+                    "true" => self.launcher_key = true,
+                    "false" => self.launcher_key = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -326,6 +337,7 @@ mod tests {
         assert!(config.input_method);
         assert_eq!(config.input_method_command, DEFAULT_INPUT_METHOD_COMMAND);
         assert!(config.xwayland);
+        assert!(config.launcher_key);
     }
 
     #[test]
@@ -338,6 +350,19 @@ mod tests {
         assert!(!config.xwayland);
         config.parse("xwayland = true\n");
         assert!(config.xwayland);
+        assert!(config.launcher_key);
+    }
+
+    #[test]
+    fn parses_launcher_key() {
+        let mut config = Config::default();
+        config.parse("launcher_key = false\n");
+        assert!(!config.launcher_key);
+        // Invalid values must not clobber the previous one.
+        config.parse("launcher_key = yes\n");
+        assert!(!config.launcher_key);
+        config.parse("launcher_key = true\n");
+        assert!(config.launcher_key);
     }
 
     #[test]

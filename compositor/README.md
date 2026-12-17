@@ -11,7 +11,7 @@
 - 設定ディレクトリ: `~/.config/gauge/`（`config.toml`）
 - 環境変数: `XDG_CURRENT_DESKTOP=Gauge`、`XDG_SESSION_DESKTOP=gauge`（セッション統合時に設定）
 
-## 現在の状態（Phase 1 進行中、2026-12-17）
+## 現在の状態（Phase 1 完了、Phase 2 進行中、2026-12-17）
 
 Smithay のサンプルコンポジタ **smallvil** と **anvil**（MIT、
 `LICENSE-smithay.txt` 参照）を土台にした骨格。Phase 0（winit ネスト）は
@@ -22,7 +22,9 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 対応と最小の発車標バーを実装し、VM で実地確認済み。続いて日本語入力
 （text-input-v3 + input-method-v2 + virtual-keyboard-v1、fcitx5 自動起動）
 を実装し、VM で実地確認済み。さらに XWayland（X11 アプリ互換）を
-実装した（VM 実地確認はこれから。Phase 1 最後の項目）。
+実装し、VM で実地確認済み（xterm で日本語入力・クリップボード連携）。
+これで Phase 1（MVP コンポジタ）は完了。Phase 2 の最初として
+ランチャー（発車）を実装した（VM 実地確認はこれから）。
 
 できること:
 
@@ -121,6 +123,33 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     ビルド時のシステムライブラリ追加は不要（CI の apt 依存は従来通り）。
     ゲスト側は実行時に `xwayland` パッケージが必要
     （手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §9）
+- **ランチャー（発車）**: `Super+D` で発車標風オーバーレイ
+  （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
+  黒地・LED橙のパネルに検索欄とアプリ一覧（最大10件、選択行を強調、
+  右に Comment）を表示する。文字入力で絞り込み（名前・Exec・Comment
+  への部分一致、大小文字無視、前方一致を優先）、Backspace、
+  上下キー／Ctrl+N・Ctrl+P／Tab で選択、Enter で起動して閉じる、
+  Esc で閉じる。マウスでもホバー選択・クリック起動・パネル外
+  クリックで閉じることができる。キーリピート対応
+  - アプリ一覧は開くたびに `$XDG_DATA_HOME/applications` と
+    `$XDG_DATA_DIRS/applications` の `.desktop` を再走査する
+    （`Name[ja]` 優先、`Type=Application` のみ、`NoDisplay` / `Hidden` /
+    `OnlyShowIn` / `NotShowIn` / `TryExec` を尊重、ID 重複は優先度順）。
+    Exec のフィールドコード（`%f` `%u` 等）は除去し、
+    `Terminal=true` は設定 `terminal` のターミナル経由で起動する。
+    `.desktop` が1つも無い最小構成では、PATH 上の既知コマンド
+    （foot / xterm / xclock / weston-terminal）を代わりに出す
+  - テキスト描画はシステムフォント（IPAexGothic / Noto CJK / DejaVu 等を
+    既知パス＋フォントツリー検索で探す。`$GAUGE_FONT` で上書き可）を
+    fontdue（純 Rust、CI の apt 依存追加なし）でラスタライズする。
+    フォントが無ければ内蔵ビットマップにフォールバックする
+    （日本語は□表示になる）
+  - Super+D はコンポジタが state.json の `launcher_toggle` カウンタを
+    増やしてシェルへ伝える（将来プロトコル化する前提の暫定方式）。
+    設定 `launcher_key = false` で無効化できる。転線すると
+    ランチャーは閉じる。検索の日本語入力（IME）は未対応で、
+    英字検索のみ（将来課題）
+  - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §10
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -132,15 +161,16 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `bar_position`（`top` / `bottom`、デフォルト `top`）、
   `input_method`（fcitx5 の自動起動、デフォルト有効）、
   `input_method_command`（デフォルト `"fcitx5"`）、
-  `xwayland`（XWayland の自動起動、デフォルト有効）を読む。
+  `xwayland`（XWayland の自動起動、デフォルト有効）、
+  `launcher_key`（Super+D ランチャー、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、
-セッションファイル／greetd 統合、ランチャー／オーバービュー等の
-シェル拡充。
+セッションファイル／greetd 統合、オーバービュー・通知（車内放送）・
+ロック（入庫）・スクリーンショット等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -321,6 +351,10 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
     `echo $DISPLAY` が `:<n>` を示し、`xclock &` で時計ウィンドウが
     現在の番線に開くはず。Super+T の編成・特急、Super+数字の転線にも
     X11 ウィンドウが追従すること
+11. ランチャー（発車）: `Super+D` で発車標風オーバーレイが開き、
+    アプリ一覧が表示されること。文字入力で絞り込み、上下キーで
+    選択、Enter で起動、Esc で閉じること（手順は
+    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §10）
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -335,6 +369,7 @@ bar_position = "top"
 input_method = true
 # input_method_command = "fcitx5"    # 入力メソッドを差し替える場合
 xwayland = true
+launcher_key = true
 ```
 
 ## 確認済み／未確認
@@ -352,26 +387,34 @@ xwayland = true
 - 日本語入力: 西村さんの QEMU VM で実地確認済み（2026-12-17。
   当初 fcitx5 の profile に mozc が無く打てなかったが、設定ファイル
   作成で解決）
+- XWayland: 西村さんの QEMU VM で実地確認済み（2026-12-17。
+  xterm で Ctrl+Space 日本語入力、クリップボード連携を確認。
+  xterm の日本語表示は `LANG=C.UTF-8` と日本語フォント指定が必要
+  だった）。これで Phase 1 完了
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
   `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
-  `cargo test`（31件: 番線数クランプ、レイアウト循環、キー割当、
+  `cargo test`（44件: 番線数クランプ、レイアウト循環、キー割当、
   タイル分割、状態ファイルの読み書き、バー描画レイアウト、
-  日本語入力・XWayland の設定パース等）/
+  日本語入力・XWayland・ランチャーの設定パース、.desktop パース・
+  絞り込み・Exec フィールドコード除去、ランチャー描画レイアウト等）/
   `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
   どちらもパニックせず終了する。`--help` と不正な `--backend` 値の
   エラーも確認済み
+- ランチャーの描画: 開発VMで `draw_launcher` の出力を画像化し、
+  発車標パネル・検索欄・選択行強調・日本語アプリ名（Noto Sans CJK）
+  の表示を目視確認済み（テストの `GAUGE_RENDER_DUMP` 環境変数で
+  PPM を書き出せる）
 
 未確認（VM実地確認が必要）:
 
-- **XWayland の実描画・入力**: XWayland が自動起動して `DISPLAY` が
-  子プロセスへ渡ること、xclock / xterm 等の X11 アプリが現在の番線に
-  開いて表示・キー入力できること、編成・特急・転線・入換への追従、
-  ドラッグ移動・リサイズ、メニュー等の override-redirect 表示、
-  Wayland ⇄ X11 のクリップボード連携、XWayland を kill しても
-  コンポジタと Wayland ウィンドウが残ること（手順は
-  VM-CHECKLIST.md §9）。両バックエンド（udev / winit ネスト）とも未確認
+- **ランチャー（発車）の実描画・入力**: Super+D でオーバーレイが
+  開閉すること、検索の絞り込み・上下選択・Enter 起動・Esc、
+  foot / xterm 等が一覧に出ること、日本語アプリ名の表示
+  （ゲストの IPAexGothic で描けるか）、マウスクリック起動、
+  閉じた後にフォーカスが元のウィンドウへ戻ること（手順は
+  VM-CHECKLIST.md §10）。両バックエンド（udev / winit ネスト）とも未確認
 - VT切替で固まらないこと（ホスト側にキーが取られる場合は
   virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
@@ -379,9 +422,13 @@ xwayland = true
 
 ## 次のステップ
 
-1. VMで XWayland を確認する（VM-CHECKLIST.md §9）。済めば Phase 1 完了
-2. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
-   （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
+1. VMでランチャーを確認する（VM-CHECKLIST.md §10）
+2. Phase 2 の続き: 通知（車内放送）、ロック（入庫）、
+   スクリーンショット（撮り鉄）、オーバービュー（運行図表）、
+   画面共有（portal）、音量・輝度・ネットワーク、自動起動、
+   greetd ログインセッション
+3. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+   （TOML パーサ、キーバインド設定）
 
 ## ライセンス
 
