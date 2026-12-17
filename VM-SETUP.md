@@ -20,8 +20,14 @@ Waylandコンポジタの動作確認では、仮想GPUの質がそのまま確�
 ## QEMU/KVM（virt-manager）推奨設定
 
 ホスト側（Linux）:
-- qemu-kvm、libvirt、virt-manager、virglrenderer をインストール
-- 自分のユーザーを kvm / libvirt グループへ
+- qemu-kvm、libvirt、virt-manager、virglrenderer をインストール。
+  Ubuntu/Debian系なら明示すると確実（通常はRecommendsで入る）:
+  `qemu-system-x86 qemu-utils qemu-system-gui libvirt-daemon-system
+  libvirt-clients virt-manager ovmf libvirglrenderer1`
+- 自分のユーザーを kvm / libvirt グループへ（反映には再ログインが必要）
+- 作業用チェックリストと詰まったときの切り分けは
+  [`VM-CHECKLIST.md`](VM-CHECKLIST.md) を参照。swayはSSH越しには
+  起動できない（seatが無い）ため、VMコンソールのTTYから起動する
 
 VM設定（標準）:
 - チップセット: Q35、ファームウェア: UEFI（OVMF）
@@ -29,16 +35,31 @@ VM設定（標準）:
 - メモリ: 8GB推奨（最低4GB。Rustビルドをゲスト内でやるなら8GBあると楽）
 - ディスク: virtio、40GB以上
 
-VM設定（低スペックホスト向け。西村さんのホストは4コア/メモリ8GB）:
-- vCPU: 2（ホスト側に2コア残す。ビルド時だけ3に増やすのも可）
+VM設定（低スペックホスト向け。西村さんのホストは4コア/メモリ8GB、
+ゲストへ与えられるストレージは15GB程度）:
+- vCPU: 2（ホスト側に2コア残す）
 - メモリ: 4GB（ホストに4GB残す。ブラウザ等を閉じれば5GBまで可）
-- ディスク: virtio、30GB。ゲストにスワップ4GBを用意する
+- ディスク: virtio、15GB（qcow2のスパースで作成し、Discard/TRIMを有効化）
 - 解像度: 1280x720〜1600x900 程度に抑えると描画が軽い
-- Rustビルドをゲスト内でやる場合は `CARGO_BUILD_JOBS=1`（最大2）で
-  並列度を落とす。メモリ不足で落ちるより遅い方がまし。
-- 可能なら、ビルド済みバイナリをこちらで用意してゲストでは実行だけにする。
-  Ubuntu 24.04でビルドしたバイナリは、より新しいUbuntu（26.04等）でも
-  通常そのまま動く（glibcの前方互換）。逆は不可。
+- **ゲスト内ではビルドしない。** GitHub Actionsのアーティファクト
+  （`gauge-comp` バイナリ）を持ち込んで実行だけにする。Rustツールチェーンと
+  `target/` を入れると15GBでは厳しい。Ubuntu 24.04でビルドしたバイナリは、
+  より新しいUbuntu（26.04等）でも通常そのまま動く（glibcの前方互換）。逆は不可。
+
+15GBでの容量の目安:
+- Ubuntu Server（最小構成インストール）: 約4〜6GB
+- スワップファイル: 2GB
+- sway + foot + Mesa等の実行時パッケージ: 約1GB
+- gauge-compバイナリと設定: 数十MB
+- 合計で約8〜9GBに収まり、更新やログの余裕も残る。
+
+容量を圧迫しないための注意:
+- インストーラーでは最小構成（minimized）を選び、余計なパッケージを入れない
+- パッケージ追加は `sudo apt install --no-install-recommends ...` を基本にする
+- インストール後に `sudo apt clean` でキャッシュを消す
+- ジャーナルは `sudo journalctl --vacuum-size=200M` 程度に抑える
+- スナップショットはホスト側の容量を消費するので、取るなら「素のServer」
+  状態で1つだけにし、不要になったら消す
 - ネットワーク: virtio（NATで可。SSHで入れるようポートフォワードかブリッジ）
 - **ビデオ: Virtio + 「3Dアクセラレーション」ON**（これが最重要）
 - **ディスプレイ: Spice + OpenGL ON、Listen type は None**

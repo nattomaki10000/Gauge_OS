@@ -97,7 +97,7 @@ x86_64 Ubuntu（26.04 含む）でそのまま動く**見込み（glibc は後�
 24.04 より古い環境では動かない）。動的リンクは最小限で、`ldd` は
 `libxkbcommon.so.0` と `libc.so.6` のみ。ただし実行時には winit/Smithay が
 Wayland/EGL まわりを動的に使うため、ゲスト側に通常のグラフィックス土台
-（Mesa、`libwayland-client0`、`libegl1`、`libxkbcommon0`）と、ネスト先の
+（Mesa、`libwayland-client0`、`libwayland-egl1`、`libegl1`、`libxkbcommon0`）と、ネスト先の
 セッション（下記）が必要。release バイナリは約11MB（strip で約7MB）、
 debug バイナリは約145MB（strip で約17MB）。
 
@@ -120,7 +120,7 @@ debug バイナリは約145MB（strip で約17MB）。
 ゲスト側に必要な実行時パッケージ（ネスト先セッションとターミナル含む）:
 
 ```sh
-sudo apt install -y sway foot libxkbcommon0 libwayland-client0 libegl1 mesa-utils
+sudo apt install -y sway foot libxkbcommon0 libwayland-client0 libwayland-egl1 libegl1 mesa-utils
 chmod +x gauge-comp
 # sway セッションの中のターミナルで:
 ./gauge-comp
