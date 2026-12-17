@@ -21,7 +21,8 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 混在レイアウトの基礎を実装し、VM で実地確認済み。さらに layer-shell
 対応と最小の発車標バーを実装し、VM で実地確認済み。続いて日本語入力
 （text-input-v3 + input-method-v2 + virtual-keyboard-v1、fcitx5 自動起動）
-を実装した（VM 実地確認はこれから）。
+を実装し、VM で実地確認済み。さらに XWayland（X11 アプリ互換）を
+実装した（VM 実地確認はこれから。Phase 1 最後の項目）。
 
 できること:
 
@@ -100,6 +101,26 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     アプリ向け
   - ゲスト側のパッケージと fcitx5 初期設定は
     [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §8 参照
+- **XWayland**（X11 アプリ互換）: コンポジタ起動時に XWayland を
+  子プロセスとして起動し、空いている X ディスプレイ番号を選んで
+  `DISPLAY=:<n>` を子プロセス（シェル、fcitx5、ターミナル）へ渡す。
+  X11 ウィンドウは xdg-shell ウィンドウと同じく現在の番線に開き、
+  普通／編成／特急のレイアウト、転線・入換、フォーカス、ドラッグ
+  移動・リサイズ（普通モード時）に統合される。fullscreen /
+  maximize 要求、override-redirect ウィンドウ（メニュー等。クライアント
+  指定位置に最前面で表示し、レイアウトとフォーカスの対象外）にも対応
+  - クリップボードとプライマリセレクションは Wayland ⇄ X11 双方向に
+    連携する（primary-selection プロトコルも追加）。X11 側の
+    セレクション読み取りは X11 ウィンドウにフォーカスがある時だけ許可
+  - 設定 `xwayland = false` で無効化できる。`Xwayland` バイナリが
+    無い環境では警告ログのみで正常起動し、`DISPLAY` は消す
+    （ネスト実行時にホストセッションの X サーバーへ子プロセスが
+    つながらないようにするため。無効化時も同様）。XWayland が
+    落ちてもコンポジタは継続し、再起動はしない
+  - Smithay の `xwayland` feature は純 Rust 依存（x11rb 等）なので、
+    ビルド時のシステムライブラリ追加は不要（CI の apt 依存は従来通り）。
+    ゲスト側は実行時に `xwayland` パッケージが必要
+    （手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §9）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -110,13 +131,14 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `bar_height`（デフォルト32、16..=128にクランプ）、
   `bar_position`（`top` / `bottom`、デフォルト `top`）、
   `input_method`（fcitx5 の自動起動、デフォルト有効）、
-  `input_method_command`（デフォルト `"fcitx5"`）を読む。
+  `input_method_command`（デフォルト `"fcitx5"`）、
+  `xwayland`（XWayland の自動起動、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
-linux-dmabuf（クライアントは shm 経路）、XWayland、
+linux-dmabuf（クライアントは shm 経路）、
 セッションファイル／greetd 統合、ランチャー／オーバービュー等の
 シェル拡充。
 
@@ -136,7 +158,7 @@ ON/OFF・方式選択できる形で足す。レイアウトは `LayoutMode` enu
 
 Smithay の feature: `backend_winit`、`backend_udev`、`backend_drm`、
 `backend_gbm`、`backend_egl`、`backend_libinput`、`backend_session_libseat`、
-`wayland_frontend`、`desktop`（`default-features = false`）。
+`wayland_frontend`、`desktop`、`xwayland`（`default-features = false`）。
 
 ## ビルド依存（Ubuntu Server）
 
@@ -293,6 +315,12 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §8）。foot で Ctrl+Space
    を押して `nihongo` と打つと変換候補が出て、Space で変換、Enter で
    確定できるはず。IME 有効中でも Super+2 等の転線が効くこと
+10. XWayland: ゲストに `xwayland` と確認用 X11 アプリ（x11-apps の
+    xclock、xterm）を入れて起動する（手順は
+    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §9）。foot で
+    `echo $DISPLAY` が `:<n>` を示し、`xclock &` で時計ウィンドウが
+    現在の番線に開くはず。Super+T の編成・特急、Super+数字の転線にも
+    X11 ウィンドウが追従すること
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -306,6 +334,7 @@ bar_position = "top"
 # shell_command = "my-shell --flag"  # 外部シェルに差し替える場合
 input_method = true
 # input_method_command = "fcitx5"    # 入力メソッドを差し替える場合
+xwayland = true
 ```
 
 ## 確認済み／未確認
@@ -320,11 +349,14 @@ input_method = true
   実地確認済み（2026-12-17。VT 切替はホスト側にキーが取られるため未確認）
 - 番線・混在レイアウト: 西村さんの QEMU VM で実地確認済み（2026-12-17）
 - 発車標バー: 西村さんの QEMU VM で実地確認済み（2026-12-17）
+- 日本語入力: 西村さんの QEMU VM で実地確認済み（2026-12-17。
+  当初 fcitx5 の profile に mozc が無く打てなかったが、設定ファイル
+  作成で解決）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
   `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
-  `cargo test`（28件: 番線数クランプ、レイアウト循環、キー割当、
+  `cargo test`（31件: 番線数クランプ、レイアウト循環、キー割当、
   タイル分割、状態ファイルの読み書き、バー描画レイアウト、
-  日本語入力の設定パース等）/
+  日本語入力・XWayland の設定パース等）/
   `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
@@ -333,11 +365,13 @@ input_method = true
 
 未確認（VM実地確認が必要）:
 
-- **日本語入力の実入力**: fcitx5 が自動起動すること、foot で Ctrl+Space
-  切替→ローマ字入力→変換候補ウィンドウがカーソル位置に出ること、
-  確定文字列が入ること、IME 有効中でも Super+数字等の転線が効くこと、
-  転線・フォーカス移動後も入力が追従すること、fcitx5 を kill しても
-  コンポジタとウィンドウが残ること（手順は VM-CHECKLIST.md §8）
+- **XWayland の実描画・入力**: XWayland が自動起動して `DISPLAY` が
+  子プロセスへ渡ること、xclock / xterm 等の X11 アプリが現在の番線に
+  開いて表示・キー入力できること、編成・特急・転線・入換への追従、
+  ドラッグ移動・リサイズ、メニュー等の override-redirect 表示、
+  Wayland ⇄ X11 のクリップボード連携、XWayland を kill しても
+  コンポジタと Wayland ウィンドウが残ること（手順は
+  VM-CHECKLIST.md §9）。両バックエンド（udev / winit ネスト）とも未確認
 - VT切替で固まらないこと（ホスト側にキーが取られる場合は
   virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
@@ -345,8 +379,8 @@ input_method = true
 
 ## 次のステップ
 
-1. VMで日本語入力を確認する（VM-CHECKLIST.md §8）
-2. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+1. VMで XWayland を確認する（VM-CHECKLIST.md §9）。済めば Phase 1 完了
+2. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
    （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
 
 ## ライセンス

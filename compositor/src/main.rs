@@ -154,6 +154,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // XWayland for X11 applications. This sets DISPLAY in our
+    // environment (or clears it when disabled/unavailable) before
+    // any child process is spawned, so the shell, fcitx5 and the
+    // terminal all inherit the right value. In nested mode this
+    // also keeps children away from the host session's X server.
+    if state.config.xwayland {
+        state.start_xwayland();
+    } else {
+        unsafe { std::env::remove_var("DISPLAY") };
+        eprintln!("gauge-comp: XWayland disabled by config");
+    }
+
     // Publish the initial state for the shell, then start it (unless
     // disabled). The shell is a separate process; if it dies the
     // compositor keeps running and does not restart it.

@@ -19,7 +19,7 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         input_method::InputMethodManagerState,
         output::OutputManagerState,
-        selection::data_device::DataDeviceState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::XdgShellState,
@@ -28,7 +28,10 @@ use smithay::{
         socket::ListeningSocketSource,
         text_input::TextInputManagerState,
         virtual_keyboard::VirtualKeyboardManagerState,
+        xwayland_keyboard_grab::XWaylandKeyboardGrabState,
+        xwayland_shell::XWaylandShellState,
     },
+    xwayland::{X11Wm, XWayland, XWaylandEvent},
 };
 
 use crate::{
@@ -72,6 +75,18 @@ pub struct Compositor {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
     pub data_device_state: DataDeviceState,
+    /// Primary selection (middle-click paste), also bridged to X11.
+    pub primary_selection_state: PrimarySelectionState,
+    /// xwayland-shell-v1 global (associates X11 windows with their
+    /// wl_surfaces). See `crate::handlers::x11`.
+    pub xwayland_shell_state: XWaylandShellState,
+    /// The X11 window manager, once XWayland is ready. `None` when
+    /// XWayland is disabled, not installed, or has crashed — the
+    /// compositor keeps running without X11 support then.
+    pub xwm: Option<X11Wm>,
+    /// X display number of our XWayland (children get
+    /// `DISPLAY=:<n>`), once spawned.
+    pub xdisplay: Option<u32>,
     /// text-input-v3 (apps), input-method-v2 (fcitx5) and
     /// virtual-keyboard-v1 (keys fcitx5 forwards) globals.
     /// See `crate::handlers::input_method`.
@@ -109,6 +124,14 @@ impl Compositor {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+        let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+
+        // XWayland: xwayland-shell-v1 for surface association and the
+        // keyboard-grab protocol XWayland uses for X11 grabs. The
+        // server itself is started later (see `start_xwayland`), once
+        // a backend exists.
+        let xwayland_shell_state = XWaylandShellState::new::<Self>(&dh);
+        XWaylandKeyboardGrabState::new::<Self>(&dh);
 
         // Japanese input: text-input-v3 for apps, input-method-v2 for
         // fcitx5, virtual-keyboard-v1 for keys fcitx5 forwards.
@@ -170,6 +193,10 @@ impl Compositor {
             output_manager_state,
             seat_state,
             data_device_state,
+            primary_selection_state,
+            xwayland_shell_state,
+            xwm: None,
+            xdisplay: None,
             text_input_manager_state,
             input_method_manager_state,
             virtual_keyboard_manager_state,
@@ -402,7 +429,9 @@ impl Compositor {
         }
         for candidate in &self.workspace().windows {
             candidate.set_activated(false);
-            candidate.toplevel().unwrap().send_pending_configure();
+            if let Some(toplevel) = candidate.toplevel() {
+                toplevel.send_pending_configure();
+            }
         }
         if let Some(keyboard) = self.seat.get_keyboard()
             && keyboard.current_focus().as_ref() != Some(&surface)
@@ -413,31 +442,66 @@ impl Compositor {
     }
 
     /// Find a window on any workspace (for commits/popups, which can
-    /// arrive for hidden windows too).
+    /// arrive for hidden windows too). Includes X11 override-redirect
+    /// windows.
     pub fn find_window(&self, surface: &WlSurface) -> Option<Window> {
-        self.workspaces.iter().find_map(|ws| ws.window(surface))
+        self.workspaces
+            .iter()
+            .find_map(|ws| ws.any_window_by_surface(surface))
+    }
+
+    /// Find a managed window (not override-redirect) on any workspace
+    /// by its X11 surface, with the workspace index.
+    pub fn find_x11_window(
+        &self,
+        surface: &smithay::xwayland::X11Surface,
+    ) -> Option<(usize, Window)> {
+        self.workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(index, ws)| ws.window_by_x11(surface).map(|window| (index, window)))
+    }
+
+    /// Find an override-redirect window on any workspace by its X11
+    /// surface, with the workspace index.
+    pub fn find_override_redirect(
+        &self,
+        surface: &smithay::xwayland::X11Surface,
+    ) -> Option<(usize, Window)> {
+        self.workspaces.iter().enumerate().find_map(|(index, ws)| {
+            ws.override_redirect_by_x11(surface)
+                .map(|window| (index, window))
+        })
     }
 
     pub fn workspace_index_of(&self, surface: &WlSurface) -> Option<usize> {
-        self.workspaces.iter().position(|ws| ws.contains(surface))
+        self.workspaces
+            .iter()
+            .position(|ws| ws.contains_surface(surface))
     }
 
     /// The window with keyboard focus, if it is on the current 番線.
     pub fn focused_window(&self) -> Option<Window> {
         let focus = self.seat.get_keyboard()?.current_focus()?;
-        self.workspace().window(&focus)
+        self.workspace().window_by_surface(&focus)
     }
 
     /// Focus a window on the current workspace (or clear focus).
     /// Updates activated states and the workspace's last-focused memory.
     pub fn focus_window(&mut self, window: Option<Window>) {
-        let focus_surface = window.as_ref().map(surface_of);
+        // An X11 window may not have its wl_surface yet; then focus
+        // is cleared for now and `map_window_request` focuses again
+        // once association has happened (in practice XWayland
+        // associates before mapping).
+        let focus_surface = window.as_ref().and_then(surface_of);
         for candidate in &self.workspace().windows {
-            candidate.set_activated(Some(surface_of(candidate)) == focus_surface);
-            candidate.toplevel().unwrap().send_pending_configure();
+            candidate.set_activated(Some(candidate) == window.as_ref());
+            if let Some(toplevel) = candidate.toplevel() {
+                toplevel.send_pending_configure();
+            }
         }
-        if let Some(surface) = &focus_surface {
-            self.workspace_mut().last_focused = Some(surface.clone());
+        if let Some(window) = &window {
+            self.workspace_mut().last_focused = Some(window.clone());
         }
         if let Some(keyboard) = self.seat.get_keyboard() {
             let serial = SERIAL_COUNTER.next_serial();
@@ -474,6 +538,110 @@ impl Compositor {
         self.publish_state();
     }
 
+    /// Start XWayland (X11 application support) as a child process.
+    ///
+    /// Picks a free X display number up front so `DISPLAY` can be set
+    /// in our environment before the shell / input method / initial
+    /// client are spawned — they all inherit it. If the `Xwayland`
+    /// binary is missing or the server dies, we log a warning, clear
+    /// `DISPLAY`, and keep running without X11 support. Called once
+    /// from `main` when `config.xwayland` is on; when it is off,
+    /// `main` clears `DISPLAY` itself so children cannot reach a
+    /// host session's X server in nested mode.
+    pub fn start_xwayland(&mut self) {
+        use std::process::Stdio;
+
+        // Find a display number that looks free, then spawn. The
+        // socket/lock check is a hint only (another server could grab
+        // the number in between); if spawning fails for a reason
+        // other than a missing binary, try the next number.
+        let mut spawned = None;
+        for display in 0..32u32 {
+            if !xdisplay_looks_free(display) {
+                continue;
+            }
+            match XWayland::spawn(
+                &self.display_handle,
+                display,
+                std::iter::empty::<(String, String)>(),
+                std::iter::empty::<String>(),
+                true,
+                Stdio::inherit(),
+                Stdio::inherit(),
+                |_| (),
+            ) {
+                Ok(pair) => {
+                    spawned = Some((display, pair));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    eprintln!(
+                        "gauge-comp: Xwayland not found; X11 apps unavailable \
+                         (install the xwayland package, or set xwayland = false \
+                         in ~/.config/gauge/config.toml)"
+                    );
+                    break;
+                }
+                Err(err) => {
+                    eprintln!("gauge-comp: could not start XWayland on :{display}: {err}");
+                }
+            }
+        }
+        let Some((display, (xwayland, client))) = spawned else {
+            unsafe { std::env::remove_var("DISPLAY") };
+            return;
+        };
+
+        // Children spawned from here on (shell, fcitx5, terminal, and
+        // anything they launch) reach our XWayland via DISPLAY.
+        unsafe { std::env::set_var("DISPLAY", format!(":{display}")) };
+        self.xdisplay = Some(display);
+        eprintln!("gauge-comp: XWayland starting on DISPLAY=:{display}");
+
+        let display_handle = self.display_handle.clone();
+        let ret = self
+            .loop_handle
+            .insert_source(xwayland, move |event, _, data| match event {
+                XWaylandEvent::Ready { x11_socket, .. } => {
+                    match X11Wm::start_wm(
+                        data.loop_handle.clone(),
+                        &display_handle,
+                        x11_socket,
+                        client.clone(),
+                    ) {
+                        Ok(mut wm) => {
+                            // Default X cursor: same arrow bitmap as
+                            // the udev software cursor.
+                            let (pixels, size, hotspot) =
+                                crate::backend::cursor::default_cursor_rgba();
+                            if let Err(err) = wm.set_cursor(&pixels, size, hotspot) {
+                                eprintln!("gauge-comp: could not set XWayland cursor: {err}");
+                            }
+                            data.xwm = Some(wm);
+                            eprintln!("gauge-comp: XWayland ready");
+                        }
+                        Err(err) => {
+                            eprintln!("gauge-comp: could not attach X11 window manager: {err}");
+                        }
+                    }
+                }
+                XWaylandEvent::Error => {
+                    eprintln!(
+                        "gauge-comp: XWayland crashed on startup; \
+                         continuing without X11 support"
+                    );
+                    data.xwm = None;
+                    data.xdisplay = None;
+                    unsafe { std::env::remove_var("DISPLAY") };
+                }
+            });
+        if let Err(err) = ret {
+            eprintln!("gauge-comp: could not watch XWayland: {err}");
+            unsafe { std::env::remove_var("DISPLAY") };
+            self.xdisplay = None;
+        }
+    }
+
     /// 転線: switch to workspace `index` (0-based). Focus goes to the
     /// window last focused there, or nowhere if it is empty.
     pub fn switch_workspace(&mut self, index: usize) {
@@ -483,7 +651,9 @@ impl Compositor {
         // Deactivate the window we are leaving.
         if let Some(window) = self.focused_window() {
             window.set_activated(false);
-            window.toplevel().unwrap().send_pending_configure();
+            if let Some(toplevel) = window.toplevel() {
+                toplevel.send_pending_configure();
+            }
         }
         self.current_workspace = index;
         self.workspace_mut().apply_layout();
@@ -491,13 +661,10 @@ impl Compositor {
             .workspace()
             .last_focused
             .clone()
-            .and_then(|surface| self.workspace().window(&surface))
+            .filter(|window| self.workspace().contains_window(window))
             // In fullscreen mode only the target is visible; focus it.
             .filter(|window| self.space().element_location(window).is_some())
-            .or_else(|| {
-                // Fall back to the topmost visible window.
-                self.space().elements().last().cloned()
-            });
+            .or_else(|| self.workspace().topmost_visible_window());
         self.focus_window(target);
         self.refresh_pointer_focus();
         eprintln!(
@@ -517,16 +684,15 @@ impl Compositor {
         let Some(window) = self.focused_window() else {
             return;
         };
-        let surface = surface_of(&window);
-        let saved = self.workspace_mut().take_saved_geometry(&surface);
-        self.workspace_mut().remove_window(&surface);
+        let saved = self.workspace_mut().take_saved_geometry(&window);
+        self.workspace_mut().remove_window(&window);
         if let Some(geo) = saved {
-            self.workspaces[index].set_saved_geometry(surface.clone(), geo);
+            self.workspaces[index].set_saved_geometry(window.clone(), geo);
         }
-        self.workspaces[index].add_window(window);
-        self.workspaces[index].last_focused = Some(surface);
+        self.workspaces[index].add_window(window.clone());
+        self.workspaces[index].last_focused = Some(window);
         // Focus the topmost remaining visible window, if any.
-        let fallback = self.space().elements().last().cloned();
+        let fallback = self.workspace().topmost_visible_window();
         self.focus_window(fallback);
         self.refresh_pointer_focus();
         eprintln!("gauge-comp: 車両を{}番線へ入換", index + 1);
@@ -540,8 +706,7 @@ impl Compositor {
         if next == LayoutMode::Fullscreen {
             // The focused window becomes the 特急 (fullscreen) window.
             if let Some(window) = self.focused_window() {
-                self.workspace_mut()
-                    .set_fullscreen_target(surface_of(&window));
+                self.workspace_mut().set_fullscreen_target(window);
             }
         }
         self.workspace_mut().set_layout(next);
@@ -550,7 +715,7 @@ impl Compositor {
             .focused_window()
             .is_none_or(|w| self.space().element_location(&w).is_none())
         {
-            let target = self.space().elements().last().cloned();
+            let target = self.workspace().topmost_visible_window();
             self.focus_window(target);
         }
         self.refresh_pointer_focus();
@@ -575,7 +740,7 @@ impl Compositor {
         if current_changed {
             // The focused window may have closed; fall back gracefully.
             if self.focused_window().is_none() {
-                let target = self.space().elements().last().cloned();
+                let target = self.workspace().topmost_visible_window();
                 if target.is_some() {
                     self.focus_window(target);
                 }
@@ -596,7 +761,7 @@ impl Compositor {
         {
             // Focus was on a layer surface that is gone or no longer
             // exclusive.
-            let target = self.space().elements().last().cloned();
+            let target = self.workspace().topmost_visible_window();
             self.focus_window(target);
         }
         self.publish_state();
@@ -613,4 +778,24 @@ pub struct ClientState {
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
     fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
+/// Whether X display `n` looks unused: no socket in /tmp/.X11-unix
+/// and no lock file. A hint for picking a number before spawning
+/// XWayland; the spawn itself is the real test.
+fn xdisplay_looks_free(n: u32) -> bool {
+    !std::path::Path::new(&format!("/tmp/.X11-unix/X{n}")).exists()
+        && !std::path::Path::new(&format!("/tmp/.X{n}-lock")).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdisplay_probe_uses_socket_and_lock_paths() {
+        // A display number far beyond anything in use here is free;
+        // the probe must not panic on missing directories either.
+        assert!(xdisplay_looks_free(10_000));
+    }
 }

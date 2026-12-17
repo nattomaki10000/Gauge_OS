@@ -52,16 +52,21 @@ const ARROW: &[&str] = &[
     "........XXXX....",
 ];
 
-/// Build the default cursor image as a memory render buffer.
-pub fn default_cursor_buffer() -> MemoryRenderBuffer {
-    let height = ARROW.len() as i32;
-    let width = ARROW[0].len() as i32;
-    let mut pixels = Vec::with_capacity((width * height * 4) as usize);
+/// The default cursor image as RGBA pixels, with size and hotspot.
+/// Also handed to XWayland as its default X cursor. Black/white are
+/// channel-symmetric, so the same bytes serve as Argb8888 (BGRA in
+/// memory) for rendering and as RGBA for X11.
+pub fn default_cursor_rgba() -> (
+    Vec<u8>,
+    smithay::utils::Size<u16, smithay::utils::Logical>,
+    smithay::utils::Point<u16, smithay::utils::Logical>,
+) {
+    let height = ARROW.len();
+    let width = ARROW[0].len();
+    let mut pixels = Vec::with_capacity(width * height * 4);
     for row in ARROW {
-        debug_assert_eq!(row.len() as i32, width);
+        debug_assert_eq!(row.len(), width);
         for ch in row.chars() {
-            // Argb8888 in memory (little-endian BGRA). Black/white are
-            // channel-symmetric, so only alpha placement matters.
             let pixel: [u8; 4] = match ch {
                 'X' => [0, 0, 0, 255],
                 'W' => [255, 255, 255, 255],
@@ -70,10 +75,16 @@ pub fn default_cursor_buffer() -> MemoryRenderBuffer {
             pixels.extend_from_slice(&pixel);
         }
     }
+    (pixels, (width as u16, height as u16).into(), (0, 0).into())
+}
+
+/// Build the default cursor image as a memory render buffer.
+pub fn default_cursor_buffer() -> MemoryRenderBuffer {
+    let (pixels, size, _hotspot) = default_cursor_rgba();
     MemoryRenderBuffer::from_slice(
         &pixels,
         Fourcc::Argb8888,
-        (width, height),
+        (size.w as i32, size.h as i32),
         1,
         Transform::Normal,
         None,
@@ -172,6 +183,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_cursor_rgba_shape() {
+        let (pixels, size, hotspot) = default_cursor_rgba();
+        assert_eq!(pixels.len(), size.w as usize * size.h as usize * 4);
+        assert_eq!(hotspot, (0, 0).into());
+        // Hotspot pixel is opaque black.
+        assert_eq!(&pixels[0..4], &[0, 0, 0, 255]);
+    }
 
     #[test]
     fn arrow_bitmap_is_rectangular() {

@@ -35,8 +35,16 @@ impl PointerGrab<Compositor> for MoveSurfaceGrab {
 
         let delta = event.location - self.start_data.location;
         let new_location = self.initial_window_location.to_f64() + delta;
+        let new_location = new_location.to_i32_round();
         data.space_mut()
-            .map_element(self.window.clone(), new_location.to_i32_round(), true);
+            .map_element(self.window.clone(), new_location, true);
+        // Keep the X server's idea of the position in agreement.
+        if let Some(x11) = self.window.x11_surface() {
+            let rect = smithay::utils::Rectangle::new(new_location, x11.geometry().size);
+            if x11.last_configure() != rect {
+                let _ = x11.configure(rect);
+            }
+        }
     }
 
     fn relative_motion(

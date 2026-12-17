@@ -20,6 +20,7 @@
 //! shell = true               # 発車標バーの自動起動
 //! input_method = true        # fcitx5（日本語入力）の自動起動
 //! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
+//! xwayland = true            # XWayland（X11アプリ互換）の自動起動
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -167,6 +168,10 @@ pub struct Config {
     pub input_method: bool,
     /// Input method command (split on whitespace; no shell quoting).
     pub input_method_command: String,
+    /// Whether to start XWayland for X11 applications. Defaults to on;
+    /// if the `Xwayland` binary is not installed the compositor just
+    /// logs a warning, clears `DISPLAY`, and keeps running.
+    pub xwayland: bool,
 }
 
 /// Default input method command.
@@ -199,6 +204,7 @@ impl Default for Config {
             bar_position: BarPosition::default(),
             input_method: true,
             input_method_command: DEFAULT_INPUT_METHOD_COMMAND.to_string(),
+            xwayland: true,
         }
     }
 }
@@ -282,6 +288,11 @@ impl Config {
                 "input_method_command" if !value.is_empty() => {
                     self.input_method_command = value.to_string()
                 }
+                "xwayland" => match value {
+                    "true" => self.xwayland = true,
+                    "false" => self.xwayland = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -314,6 +325,19 @@ mod tests {
         assert_eq!(config.bar_position, BarPosition::Top);
         assert!(config.input_method);
         assert_eq!(config.input_method_command, DEFAULT_INPUT_METHOD_COMMAND);
+        assert!(config.xwayland);
+    }
+
+    #[test]
+    fn parses_xwayland_key() {
+        let mut config = Config::default();
+        config.parse("xwayland = false\n");
+        assert!(!config.xwayland);
+        // Invalid values must not clobber the previous one.
+        config.parse("xwayland = yes\n");
+        assert!(!config.xwayland);
+        config.parse("xwayland = true\n");
+        assert!(config.xwayland);
     }
 
     #[test]

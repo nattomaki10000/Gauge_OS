@@ -260,6 +260,72 @@ foot が開いたら:
 - 英字が二重に入る／入らない: そのまま症状を記録してほしい
   （virtual keyboard 経由のキー転送まわりの切り分けが必要）
 
+## 9. XWayland（X11アプリ互換、Phase 1 最後）
+
+gauge-comp は起動時に XWayland を子プロセスとして自動起動し、
+`DISPLAY=:<n>` を子プロセス（foot 等）へ渡す
+（設定 `xwayland = false` で無効化可）。X11 ウィンドウは Wayland
+ウィンドウと同じく現在の番線に開き、普通／編成／特急・転線・入換に
+追従するはず。ゲスト側はパッケージだけ用意すればよい。
+
+### パッケージ（最小構成、15GB制約向け）
+
+```sh
+sudo apt update
+sudo apt install -y --no-install-recommends xwayland x11-apps xterm
+df -h /
+```
+
+- `xwayland`: XWayland 本体（インストール後約2.3MB＋依存。libgbm1 /
+  libdrm2 / libwayland-client0 等は既に入っているものが多い）
+- `x11-apps`: 確認用 X11 アプリ集（約2.4MB＋依存）。`xclock`（時計）と
+  `xeyes`（目玉）が入る。どちらも小さく、表示確認に十分
+- `xterm`: X11 ターミナル（約2.4MB＋依存）。キー入力と
+  クリップボード連携の確認用
+
+### 試す
+
+新しいアーティファクトに差し替えて、TTYから直接起動する（§7と同じ）:
+
+```sh
+chmod +x ~/gauge-comp
+~/gauge-comp
+```
+
+起動ログに `gauge-comp: XWayland starting on DISPLAY=:<n>` と
+`gauge-comp: XWayland ready` が出るはず。foot が開いたら:
+
+- [ ] foot で `echo $DISPLAY` が `:<n>`（例: `:0`）と表示される
+- [ ] foot で `xclock &` と打つと時計ウィンドウが現在の番線に開き、
+      針が動く。クリックでフォーカスが移る
+- [ ] `Super+T` で編成（タイル）にすると xclock も等分割配置に
+      追従し、もう一度で特急（全画面）、もう一度で普通に戻る
+- [ ] `Super+2` で転線すると xclock が隠れ、`Super+1` で戻る。
+      `Super+Shift+2` で xclock を2番線へ入換できる
+- [ ] foot で `xterm &` と打つと X11 ターミナルが開き、文字が打てる
+- [ ] クリップボード連携: foot で文字列を選択してコピーし、xterm で
+      貼り付けられる。逆に xterm で選択した文字列を foot に
+      貼り付けられる（中クリックのプライマリセレクションも）
+- [ ] xterm で日本語入力が効く（§8の fcitx5 設定済みの場合。
+      Ctrl+Space で切り替わるか）
+- [ ] 別TTY/SSHから `pkill Xwayland` してもコンポジタと foot が
+      残る（X11 ウィンドウだけ消える）
+
+うまくいかない場合:
+
+- ログに `Xwayland not found` が出る: `xwayland` パッケージが
+  入っていない。上のパッケージを入れる（入っていなくても
+  gauge-comp 自体は正常起動し、`DISPLAY` は空になる）
+- `echo $DISPLAY` が空: 設定で `xwayland = false` になっていないか、
+  ログに `XWayland crashed on startup` が出ていないかを確認し、
+  ログをそのまま記録する
+- xclock が開かない／`Can't open display` と出る: `DISPLAY` の値と
+  起動ログの `DISPLAY=:<n>` が一致しているかを確認する。
+  gauge-comp 起動前から開いていた foot には `DISPLAY` が渡らない
+  ので、`Super+Return` で新しい foot を開いて試す
+- ウィンドウは出るが真っ黒／描画されない: そのまま症状とログを
+  記録してほしい（描画経路の切り分けが必要）
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -274,6 +340,7 @@ foot が開いたら:
 | TTY直接起動で `no GPU found` | `ls /dev/dri/` に card0 があるか。あれば `GAUGE_DRM_DEVICE=/dev/dri/card0 ~/gauge-comp` |
 | TTY直接起動で黒画面・固まる | `Ctrl+Alt+F2` で別VTへ逃げられるか。逃げられたらログを記録。逃げられない場合はVMを再起動し、その旨を記録する |
 | Ctrl+Spaceで日本語入力にならない | §8のパッケージと `~/.config/fcitx5/profile` を確認し、gauge-compを再起動する（fcitx5は同時起動）。起動ログの `input method started` の有無も記録する |
+| X11アプリが開かない／DISPLAYが空 | §9の `xwayland` パッケージと起動ログの `XWayland starting` / `Xwayland not found` を確認する。新しい foot（Super+Return）で `echo $DISPLAY` も見る |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 

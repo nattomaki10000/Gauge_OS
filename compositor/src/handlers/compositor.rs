@@ -23,7 +23,16 @@ impl CompositorHandler for Compositor {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
-        &client.get_data::<ClientState>().unwrap().compositor_state
+        // Regular clients carry our ClientState; the XWayland server
+        // client carries Smithay's XWaylandClientData instead.
+        if let Some(state) = client.get_data::<ClientState>() {
+            &state.compositor_state
+        } else {
+            &client
+                .get_data::<smithay::xwayland::XWaylandClientData>()
+                .expect("unknown client data type")
+                .compositor_state
+        }
     }
 
     fn commit(&mut self, surface: &WlSurface) {

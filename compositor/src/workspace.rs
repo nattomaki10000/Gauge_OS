@@ -17,6 +17,13 @@
 //! cycling back restores the previous position and size. Windows created
 //! while tiling/fullscreen keep their tiled size as their initial
 //! floating geometry.
+//!
+//! Both xdg-shell (Wayland) and X11 (XWayland) windows live here as
+//! Smithay [`Window`]s and share the layout logic; only the configure
+//! mechanism differs (xdg configure vs. X11 configure). X11
+//! override-redirect windows (menus, tooltips) are tracked separately:
+//! they are mapped at the position the client asked for, are not
+//! tiled/fullscreened, and never take keyboard focus from us.
 
 use smithay::{
     desktop::{Space, Window},
@@ -25,12 +32,24 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Rectangle, Size},
+    wayland::seat::WaylandFocus,
 };
 
 use crate::config::LayoutMode;
 
-pub fn surface_of(window: &Window) -> WlSurface {
-    window.toplevel().unwrap().wl_surface().clone()
+/// The wl_surface backing a window, if it has one yet. X11 windows
+/// only get their wl_surface once XWayland associates the two, which
+/// can lag behind the X11 map request, so this is an `Option` and
+/// window identity everywhere else is the [`Window`] itself.
+pub fn surface_of(window: &Window) -> Option<WlSurface> {
+    window.wl_surface().map(|surface| surface.into_owned())
+}
+
+/// Whether a window is an X11 override-redirect window.
+pub fn is_override_redirect(window: &Window) -> bool {
+    window
+        .x11_surface()
+        .is_some_and(|surface| surface.is_override_redirect())
 }
 
 /// Split `area` into `count` gapless rectangles for tiling.
@@ -104,12 +123,16 @@ pub struct Workspace {
     /// All windows belonging to this workspace, in arrival order
     /// (号車順）. Includes windows hidden by fullscreen mode.
     pub windows: Vec<Window>,
+    /// X11 override-redirect windows (menus/tooltips) belonging to
+    /// this workspace. Mapped in `space` above managed windows, but
+    /// excluded from layout, focus and the occupied indicator.
+    pub override_redirect: Vec<Window>,
     /// Last focused window on this workspace, restored on 転線 (switch).
-    pub last_focused: Option<WlSurface>,
+    pub last_focused: Option<Window>,
     /// Window shown in fullscreen mode.
-    fullscreen_target: Option<WlSurface>,
+    fullscreen_target: Option<Window>,
     /// Floating geometry remembered when leaving Floating mode.
-    saved_geometry: Vec<(WlSurface, Rectangle<i32, Logical>)>,
+    saved_geometry: Vec<(Window, Rectangle<i32, Logical>)>,
     /// Set when returning to Floating so saved geometry is re-applied
     /// (position *and* size) instead of only mapping hidden windows.
     restore_floating: bool,
@@ -122,6 +145,7 @@ impl Workspace {
             layout,
             area: None,
             windows: Vec::new(),
+            override_redirect: Vec::new(),
             last_focused: None,
             fullscreen_target: None,
             saved_geometry: Vec::new(),
@@ -129,14 +153,61 @@ impl Workspace {
         }
     }
 
-    pub fn contains(&self, surface: &WlSurface) -> bool {
-        self.windows.iter().any(|w| &surface_of(w) == surface)
+    /// Whether a managed window with this wl_surface is here.
+    pub fn contains_surface(&self, surface: &WlSurface) -> bool {
+        self.window_by_surface(surface).is_some()
     }
 
-    pub fn window(&self, surface: &WlSurface) -> Option<Window> {
+    /// Managed window by wl_surface (xdg toplevels and associated
+    /// X11 windows).
+    pub fn window_by_surface(&self, surface: &WlSurface) -> Option<Window> {
         self.windows
             .iter()
-            .find(|w| &surface_of(w) == surface)
+            .find(|w| surface_of(w).as_ref() == Some(surface))
+            .cloned()
+    }
+
+    /// Any window here (managed or override-redirect) by wl_surface.
+    /// Used for commits, which arrive for both kinds.
+    pub fn any_window_by_surface(&self, surface: &WlSurface) -> Option<Window> {
+        self.window_by_surface(surface).or_else(|| {
+            self.override_redirect
+                .iter()
+                .find(|w| surface_of(w).as_ref() == Some(surface))
+                .cloned()
+        })
+    }
+
+    /// Managed window by its X11 surface.
+    pub fn window_by_x11(&self, surface: &smithay::xwayland::X11Surface) -> Option<Window> {
+        self.windows
+            .iter()
+            .find(|w| w.x11_surface() == Some(surface))
+            .cloned()
+    }
+
+    /// Override-redirect window by its X11 surface.
+    pub fn override_redirect_by_x11(
+        &self,
+        surface: &smithay::xwayland::X11Surface,
+    ) -> Option<Window> {
+        self.override_redirect
+            .iter()
+            .find(|w| w.x11_surface() == Some(surface))
+            .cloned()
+    }
+
+    pub fn contains_window(&self, window: &Window) -> bool {
+        self.windows.contains(window)
+    }
+
+    /// Topmost managed window currently mapped in the space
+    /// (override-redirect windows never count as focus targets).
+    pub fn topmost_visible_window(&self) -> Option<Window> {
+        self.space
+            .elements()
+            .rev()
+            .find(|w| self.windows.contains(w))
             .cloned()
     }
 
@@ -161,23 +232,23 @@ impl Workspace {
         self.area
     }
 
-    fn saved(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
+    fn saved(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.saved_geometry
             .iter()
-            .find(|(s, _)| s == surface)
+            .find(|(w, _)| w == window)
             .map(|(_, geo)| *geo)
     }
 
-    pub fn set_saved_geometry(&mut self, surface: WlSurface, geo: Rectangle<i32, Logical>) {
-        if let Some(entry) = self.saved_geometry.iter_mut().find(|(s, _)| *s == surface) {
+    pub fn set_saved_geometry(&mut self, window: Window, geo: Rectangle<i32, Logical>) {
+        if let Some(entry) = self.saved_geometry.iter_mut().find(|(w, _)| *w == window) {
             entry.1 = geo;
         } else {
-            self.saved_geometry.push((surface, geo));
+            self.saved_geometry.push((window, geo));
         }
     }
 
-    pub fn take_saved_geometry(&mut self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
-        let pos = self.saved_geometry.iter().position(|(s, _)| s == surface)?;
+    pub fn take_saved_geometry(&mut self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        let pos = self.saved_geometry.iter().position(|(w, _)| w == window)?;
         Some(self.saved_geometry.remove(pos).1)
     }
 
@@ -192,11 +263,11 @@ impl Workspace {
                 if size.w <= 0 || size.h <= 0 {
                     return None; // not committed yet; nothing to remember
                 }
-                Some((surface_of(window), Rectangle::new(loc, size)))
+                Some((window.clone(), Rectangle::new(loc, size)))
             })
             .collect();
-        for (surface, geo) in geos {
-            self.set_saved_geometry(surface, geo);
+        for (window, geo) in geos {
+            self.set_saved_geometry(window, geo);
         }
     }
 
@@ -204,26 +275,43 @@ impl Workspace {
     /// the new window becomes the fullscreen target so it is visible.
     pub fn add_window(&mut self, window: Window) {
         if self.layout == LayoutMode::Fullscreen {
-            self.fullscreen_target = Some(surface_of(&window));
+            self.fullscreen_target = Some(window.clone());
         }
         self.windows.push(window);
         self.apply_layout();
     }
 
+    /// Map an X11 override-redirect window at the position the client
+    /// requested. It stays above managed windows and is not laid out.
+    pub fn add_override_redirect(
+        &mut self,
+        window: Window,
+        loc: smithay::utils::Point<i32, Logical>,
+    ) {
+        if !self.override_redirect.contains(&window) {
+            self.override_redirect.push(window.clone());
+        }
+        self.space.map_element(window, loc, true);
+    }
+
+    /// Remove an override-redirect window (unmapped or destroyed).
+    pub fn remove_override_redirect(&mut self, window: &Window) {
+        self.override_redirect.retain(|w| w != window);
+        self.space.unmap_elem(window);
+    }
+
     /// Remove a window (moved to another 番線 or destroyed).
-    pub fn remove_window(&mut self, surface: &WlSurface) -> Option<Window> {
-        let pos = self
-            .windows
-            .iter()
-            .position(|w| &surface_of(w) == surface)?;
+    pub fn remove_window(&mut self, window: &Window) -> Option<Window> {
+        let pos = self.windows.iter().position(|w| w == window)?;
         let window = self.windows.remove(pos);
         self.space.unmap_elem(&window);
-        if self.last_focused.as_ref() == Some(surface) {
+        if self.last_focused.as_ref() == Some(&window) {
             self.last_focused = None;
         }
-        if self.fullscreen_target.as_ref() == Some(surface) {
+        if self.fullscreen_target.as_ref() == Some(&window) {
             self.fullscreen_target = None;
         }
+        self.saved_geometry.retain(|(w, _)| w != &window);
         self.apply_layout();
         Some(window)
     }
@@ -232,26 +320,35 @@ impl Workspace {
     pub fn retain_alive(&mut self) -> bool {
         use smithay::utils::IsAlive;
         let before = self.windows.len();
-        let dead: Vec<WlSurface> = self
+        let dead: Vec<Window> = self
             .windows
             .iter()
             .filter(|w| !w.alive())
-            .map(surface_of)
+            .cloned()
             .collect();
+        let dead_or: Vec<Window> = self
+            .override_redirect
+            .iter()
+            .filter(|w| !w.alive())
+            .cloned()
+            .collect();
+        for window in &dead_or {
+            self.remove_override_redirect(window);
+        }
         if dead.is_empty() {
             return false;
         }
-        for surface in &dead {
-            self.remove_window(surface);
+        for window in &dead {
+            self.remove_window(window);
         }
         self.windows.len() != before
     }
 
-    pub fn set_fullscreen_target(&mut self, surface: WlSurface) {
-        self.fullscreen_target = Some(surface);
+    pub fn set_fullscreen_target(&mut self, window: Window) {
+        self.fullscreen_target = Some(window);
     }
 
-    pub fn fullscreen_target(&self) -> Option<&WlSurface> {
+    pub fn fullscreen_target(&self) -> Option<&Window> {
         self.fullscreen_target.as_ref()
     }
 
@@ -290,20 +387,20 @@ impl Workspace {
                 let rects = tile_rects(self.windows.len(), area);
                 for (window, rect) in self.windows.iter().zip(rects) {
                     self.space.map_element(window.clone(), rect.loc, false);
-                    configure(window, Some(rect.size), false, true);
+                    configure(window, Some(rect), false, true);
                 }
             }
             LayoutMode::Fullscreen => {
                 let target = self
                     .fullscreen_target
                     .clone()
-                    .filter(|s| self.contains(s))
-                    .or_else(|| self.windows.last().map(surface_of));
+                    .filter(|w| self.windows.contains(w))
+                    .or_else(|| self.windows.last().cloned());
                 self.fullscreen_target = target.clone();
                 for window in &self.windows {
-                    if Some(surface_of(window)) == target {
+                    if Some(window) == target.as_ref() {
                         self.space.map_element(window.clone(), area.loc, false);
-                        configure(window, Some(area.size), true, false);
+                        configure(window, Some(area), true, false);
                     } else {
                         self.space.unmap_elem(window);
                         configure(window, None, false, false);
@@ -311,31 +408,51 @@ impl Workspace {
                 }
             }
         }
+        // Override-redirect windows (X11 menus/tooltips) always stay
+        // on top of managed windows at their client-chosen position.
+        let ors: Vec<_> = self
+            .override_redirect
+            .iter()
+            .filter_map(|w| self.space.element_location(w).map(|loc| (w.clone(), loc)))
+            .collect();
+        for (window, loc) in ors {
+            self.space.map_element(window, loc, true);
+        }
     }
 
     fn apply_floating(&mut self) {
         let restore = std::mem::take(&mut self.restore_floating);
         for window in &self.windows {
-            let surface = surface_of(window);
             let mapped_loc = self.space.element_location(window);
             if restore {
                 // Coming back from tiling/fullscreen: restore the
                 // remembered position and size.
-                let geo = self.saved(&surface).unwrap_or_else(|| {
+                let geo = self.saved(window).unwrap_or_else(|| {
                     Rectangle::new(mapped_loc.unwrap_or_default(), window.geometry().size)
                 });
                 self.space.map_element(window.clone(), geo.loc, false);
-                configure(window, Some(geo.size), false, false);
+                configure(window, Some(geo), false, false);
             } else if mapped_loc.is_none() {
                 // New or previously hidden window: place at its saved
-                // position if it has one, else at the origin. Size is
-                // left to the client unless we have a saved one.
-                let saved = self.saved(&surface);
+                // position if it has one, else at the usable-area
+                // origin. Wayland clients choose their own size; X11
+                // windows are configured explicitly (keeping the size
+                // they asked for) so the X server agrees with where
+                // we mapped them.
+                let saved = self.saved(window);
                 let loc = saved
                     .map(|g| g.loc)
                     .unwrap_or_else(|| self.area.map(|a| a.loc).unwrap_or_default());
                 self.space.map_element(window.clone(), loc, false);
-                configure(window, saved.map(|g| g.size), false, false);
+                let rect = match saved {
+                    Some(geo) => Some(geo),
+                    None if window.x11_surface().is_some() => {
+                        let size = window.geometry().size;
+                        (size.w > 0 && size.h > 0).then(|| Rectangle::new(loc, size))
+                    }
+                    None => None,
+                };
+                configure(window, rect, false, false);
             } else {
                 // Already placed: only clear tiling/fullscreen states.
                 configure(window, None, false, false);
@@ -344,35 +461,51 @@ impl Workspace {
     }
 }
 
-/// Set size + fullscreen/tiled states on a toplevel and send a configure
-/// if anything changed. `size: None` leaves the size to the client.
-fn configure(window: &Window, size: Option<Size<i32, Logical>>, fullscreen: bool, tiled: bool) {
-    let Some(toplevel) = window.toplevel() else {
-        return;
-    };
-    toplevel.with_pending_state(|state| {
-        if let Some(size) = size {
-            state.size = Some(size);
-        }
-        if fullscreen {
-            state.states.set(xdg_toplevel::State::Fullscreen);
-        } else {
-            state.states.unset(xdg_toplevel::State::Fullscreen);
-        }
-        for edge in [
-            xdg_toplevel::State::TiledLeft,
-            xdg_toplevel::State::TiledRight,
-            xdg_toplevel::State::TiledTop,
-            xdg_toplevel::State::TiledBottom,
-        ] {
-            if tiled {
-                state.states.set(edge);
-            } else {
-                state.states.unset(edge);
+/// Apply geometry + fullscreen/tiled states to a window, whichever
+/// protocol it speaks. `rect: None` leaves the size to the client
+/// (only meaningful for xdg-shell; X11 windows keep their last
+/// configure). Errors from X11 configure (window already gone) are
+/// ignored — the window is on its way out anyway.
+fn configure(
+    window: &Window,
+    rect: Option<Rectangle<i32, Logical>>,
+    fullscreen: bool,
+    tiled: bool,
+) {
+    if let Some(toplevel) = window.toplevel() {
+        toplevel.with_pending_state(|state| {
+            if let Some(rect) = rect {
+                state.size = Some(rect.size);
             }
+            if fullscreen {
+                state.states.set(xdg_toplevel::State::Fullscreen);
+            } else {
+                state.states.unset(xdg_toplevel::State::Fullscreen);
+            }
+            for edge in [
+                xdg_toplevel::State::TiledLeft,
+                xdg_toplevel::State::TiledRight,
+                xdg_toplevel::State::TiledTop,
+                xdg_toplevel::State::TiledBottom,
+            ] {
+                if tiled {
+                    state.states.set(edge);
+                } else {
+                    state.states.unset(edge);
+                }
+            }
+        });
+        toplevel.send_pending_configure();
+    } else if let Some(x11) = window.x11_surface() {
+        if x11.is_fullscreen() != fullscreen {
+            let _ = x11.set_fullscreen(fullscreen);
         }
-    });
-    toplevel.send_pending_configure();
+        if let Some(rect) = rect
+            && x11.last_configure() != rect
+        {
+            let _ = x11.configure(rect);
+        }
+    }
 }
 
 #[cfg(test)]

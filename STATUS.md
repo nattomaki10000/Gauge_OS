@@ -42,9 +42,15 @@
       virtual-keyboard-v1、候補ウィンドウ表示、Super系キーバインド優先、
       fcitx5 自動起動。設定 `input_method` / `input_method_command` で選択可。
       ゲスト側手順は VM-CHECKLIST.md §8）
-- [ ] **日本語入力の VM 実地確認 ← いまここ**（fcitx5 + fcitx5-mozc +
-      日本語フォントをゲストへ入れて foot で変換確認）
-- [ ] XWayland
+- [x] 日本語入力の VM 実地確認（2026-12-17 西村さん確認。fcitx5 の
+      profile に mozc が無く当初打てなかったが、設定ファイル作成で解決）
+- [x] XWayland 対応の実装（X11 ウィンドウを番線・混在レイアウト・
+      フォーカス・移動/リサイズに統合、override-redirect 対応、
+      クリップボード／プライマリセレクション連携、DISPLAY 自動設定。
+      設定 `xwayland = false` で無効化可。ゲスト側手順は
+      VM-CHECKLIST.md §9）
+- [ ] **XWayland の VM 実地確認 ← いまここ**（Phase 1 最後の項目。
+      これが済めば Phase 1 完了）
 
 ### Phase 2: 日常使用 — 未着手
 

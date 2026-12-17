@@ -40,4 +40,8 @@ features = [
     "backend_session_libseat",
     "wayland_frontend",
     "desktop",
+    # Phase 1: XWayland (X11 apps). Smithay's xwayland support is pure
+    # Rust (x11rb), so CI needs no extra system libraries; the guest
+    # only needs the `xwayland` package at runtime.
+    "xwayland",
 ]

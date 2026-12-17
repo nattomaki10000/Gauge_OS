@@ -73,7 +73,7 @@ impl XdgShellHandler for Compositor {
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
             let pointer = seat.get_pointer().unwrap();
 
-            let Some(window) = self.workspace().window(wl_surface) else {
+            let Some(window) = self.workspace().window_by_surface(wl_surface) else {
                 return;
             };
             let Some(initial_window_location) = self.space().element_location(&window) else {
@@ -109,7 +109,7 @@ impl XdgShellHandler for Compositor {
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
             let pointer = seat.get_pointer().unwrap();
 
-            let Some(window) = self.workspace().window(wl_surface) else {
+            let Some(window) = self.workspace().window_by_surface(wl_surface) else {
                 return;
             };
             let Some(initial_window_location) = self.space().element_location(&window) else {
@@ -149,10 +149,12 @@ impl XdgShellHandler for Compositor {
         let Some(index) = self.workspace_index_of(&wl_surface) else {
             return;
         };
-        self.workspaces[index].set_fullscreen_target(wl_surface);
+        if let Some(window) = self.workspaces[index].window_by_surface(&wl_surface) {
+            self.workspaces[index].set_fullscreen_target(window);
+        }
         self.workspaces[index].set_layout(LayoutMode::Fullscreen);
         if index == self.current_workspace {
-            if let Some(window) = self.workspace().window(surface.wl_surface()) {
+            if let Some(window) = self.workspace().window_by_surface(surface.wl_surface()) {
                 self.focus_window(Some(window));
             }
             self.refresh_pointer_focus();
@@ -164,9 +166,10 @@ impl XdgShellHandler for Compositor {
         let Some(index) = self.workspace_index_of(wl_surface) else {
             return;
         };
-        if self.workspaces[index].layout == LayoutMode::Fullscreen
-            && self.workspaces[index].fullscreen_target() == Some(wl_surface)
-        {
+        let is_target = self.workspaces[index]
+            .fullscreen_target()
+            .is_some_and(|w| crate::workspace::surface_of(w).as_ref() == Some(wl_surface));
+        if self.workspaces[index].layout == LayoutMode::Fullscreen && is_target {
             self.workspaces[index].set_layout(LayoutMode::Floating);
             if index == self.current_workspace {
                 self.refresh_pointer_focus();
@@ -201,8 +204,11 @@ fn check_grab(
 /// Should be called on `WlSurface::commit`. Windows on hidden 番線
 /// commit too, so this searches every workspace.
 pub fn handle_commit(state: &mut Compositor, surface: &WlSurface) {
-    // Handle toplevel commits.
-    if let Some(window) = state.find_window(surface) {
+    // Handle toplevel commits. X11 windows have no xdg state; their
+    // commits only need the generic on_commit path.
+    if let Some(window) = state.find_window(surface)
+        && window.toplevel().is_some()
+    {
         let initial_configure_sent = with_states(surface, |states| {
             states
                 .data_map
@@ -242,7 +248,7 @@ impl Compositor {
         let Some(index) = self.workspace_index_of(&root) else {
             return;
         };
-        let Some(window) = self.workspaces[index].window(&root) else {
+        let Some(window) = self.workspaces[index].window_by_surface(&root) else {
             return;
         };
         let space = &self.workspaces[index].space;

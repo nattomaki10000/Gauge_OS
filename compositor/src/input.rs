@@ -182,7 +182,12 @@ impl Compositor {
                                 self.space().element_under(pos).map(|(w, _loc)| w.clone());
                             if let Some(window) = &clicked {
                                 self.space_mut().raise_element(window, true);
-                                self.focus_window(clicked);
+                                // X11 override-redirect windows
+                                // (menus/tooltips) never take
+                                // keyboard focus from us.
+                                if !crate::workspace::is_override_redirect(window) {
+                                    self.focus_window(clicked);
+                                }
                             } else if let Some((layer, surface, _)) =
                                 self.layer_under(pos, &[Layer::Bottom, Layer::Background])
                             {

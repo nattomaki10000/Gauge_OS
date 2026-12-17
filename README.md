@@ -27,7 +27,8 @@ Phase 1 として、TTYから直接起動する udev/DRM バックエンド
 さらに layer-shell 対応と最小の発車標バー（別プロセスで自動起動、
 番線番号・レイアウト記号・時計表示）を実装し、VMで実地確認済み。
 続いて日本語入力（text-input-v3 + input-method-v2、fcitx5 自動起動）を
-実装した（VM実地確認はこれから）。
+実装し、VMで実地確認済み。さらに XWayland（X11アプリ互換）を実装した
+（VM実地確認はこれから。これが済めば Phase 1 完了）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
