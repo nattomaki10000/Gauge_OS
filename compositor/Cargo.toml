@@ -1,0 +1,29 @@
+[package]
+# Gauge OS compositor (name decided 2026-12-17, see ../CONCEPT.md).
+name = "gauge-comp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Original Wayland compositor (Phase 0 spike, based on Smithay smallvil)"
+
+[[bin]]
+name = "gauge-comp"
+path = "src/main.rs"
+
+[dependencies]
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+bitflags = "2"
+
+[dependencies.smithay]
+# Pinned to an exact git revision (see README "Pinned versions").
+# Smithay's crates.io release (0.7.0, 2025-06) lags master considerably, and
+# the smallvil code this crate is based on tracks master, so we pin the rev
+# the code was taken from and follow upstream deliberately.
+git = "https://github.com/Smithay/smithay.git"
+rev = "82b88fd40dfe0c15bf2823d20964082911909d1c"
+default-features = false
+features = [
+    "backend_winit",
+    "wayland_frontend",
+    "desktop",
+]
