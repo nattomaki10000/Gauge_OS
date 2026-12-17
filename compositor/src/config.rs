@@ -1,4 +1,4 @@
-//! Minimal configuration stub (Phase 0).
+//! Minimal configuration stub.
 //!
 //! Gauge OS design principle: window management is *mixed* — floating,
 //! tiling, fullscreen/focus, background and minimized are per-window /
@@ -7,23 +7,24 @@
 //! lives in `~/.config/gauge/config.toml`; the compositor must run with
 //! sensible defaults when the file does not exist.
 //!
-//! This stub intentionally parses only two keys with a tiny hand-rolled
+//! This stub intentionally parses only a few keys with a tiny hand-rolled
 //! parser (no extra dependency yet):
 //!
 //! ```toml
 //! # ~/.config/gauge/config.toml
 //! terminal = "foot"          # terminal launched by Super+Return
 //! default_layout = "floating" # "floating" | "tiling" | "fullscreen"
+//! backend = "auto"           # "auto" | "winit" | "udev"
 //! ```
 //!
-//! Phase 1 will replace this with a real TOML parser, keybind settings, and
-//! per-workspace (番線) layout state. `LayoutMode` already exists as an
-//! enum so layout is a property, not a global assumption.
+//! A later phase will replace this with a real TOML parser, keybind
+//! settings, and per-workspace (番線) layout state. `LayoutMode` already
+//! exists as an enum so layout is a property, not a global assumption.
 
 use std::path::PathBuf;
 
 /// How windows on a workspace are arranged. Per-workspace/per-window in the
-/// full design; Phase 0 only carries the configured default.
+/// full design; currently only the configured default is carried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LayoutMode {
     /// 普通: free-floating windows.
@@ -46,6 +47,32 @@ impl LayoutMode {
     }
 }
 
+/// Which display/input backend to run.
+///
+/// - `Auto`: nested `winit` when a host session is present
+///   (`WAYLAND_DISPLAY` or `DISPLAY` set), otherwise the `udev`/DRM
+///   backend for running directly on a TTY.
+/// - `Winit`: always nested inside an existing Wayland/X11 session.
+/// - `Udev`: always DRM/KMS + libinput + libseat (TTY / real hardware).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendChoice {
+    #[default]
+    Auto,
+    Winit,
+    Udev,
+}
+
+impl BackendChoice {
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "auto" => Some(Self::Auto),
+            "winit" => Some(Self::Winit),
+            "udev" => Some(Self::Udev),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Config {
     /// Terminal command for Super+Return. `None` = $TERMINAL, then foot,
@@ -53,6 +80,8 @@ pub struct Config {
     pub terminal: Option<String>,
     /// Layout applied to new workspaces.
     pub default_layout: LayoutMode,
+    /// Backend selection; the `--backend` CLI flag overrides this.
+    pub backend: BackendChoice,
 }
 
 impl Config {
@@ -66,6 +95,11 @@ impl Config {
         let Ok(text) = std::fs::read_to_string(&path) else {
             return config;
         };
+        config.parse(&text);
+        config
+    }
+
+    fn parse(&mut self, text: &str) {
         for line in text.lines() {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
@@ -74,18 +108,28 @@ impl Config {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            let value = value.trim().trim_matches('"');
+            // Strip a trailing comment and surrounding quotes.
+            let value = value
+                .split('#')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"');
             match key.trim() {
-                "terminal" if !value.is_empty() => config.terminal = Some(value.to_string()),
+                "terminal" if !value.is_empty() => self.terminal = Some(value.to_string()),
                 "default_layout" => {
                     if let Some(mode) = LayoutMode::from_str(value) {
-                        config.default_layout = mode;
+                        self.default_layout = mode;
+                    }
+                }
+                "backend" => {
+                    if let Some(backend) = BackendChoice::from_str(value) {
+                        self.backend = backend;
                     }
                 }
                 _ => {}
             }
         }
-        config
     }
 }
 
@@ -95,4 +139,33 @@ fn config_path() -> Option<PathBuf> {
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
     Some(base.join("gauge").join("config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_without_config() {
+        let config = Config::default();
+        assert_eq!(config.backend, BackendChoice::Auto);
+        assert_eq!(config.default_layout, LayoutMode::Floating);
+        assert!(config.terminal.is_none());
+    }
+
+    #[test]
+    fn parses_known_keys_and_ignores_the_rest() {
+        let mut config = Config::default();
+        config.parse(
+            "terminal = \"foot\"\n\
+             default_layout = \"tiling\" # comment\n\
+             backend = \"udev\"\n\
+             unknown_key = \"whatever\"\n\
+             backend = \"bogus\"\n",
+        );
+        assert_eq!(config.terminal.as_deref(), Some("foot"));
+        assert_eq!(config.default_layout, LayoutMode::Tiling);
+        // The invalid later value must not clobber the valid one.
+        assert_eq!(config.backend, BackendChoice::Udev);
+    }
 }

@@ -4,7 +4,7 @@ name = "gauge-comp"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-description = "Original Wayland compositor (Phase 0 spike, based on Smithay smallvil)"
+description = "Original Wayland compositor (based on Smithay smallvil/anvil)"
 
 [[bin]]
 name = "gauge-comp"
@@ -24,6 +24,13 @@ rev = "82b88fd40dfe0c15bf2823d20964082911909d1c"
 default-features = false
 features = [
     "backend_winit",
+    # Phase 1: udev/DRM backend for running directly on a TTY.
+    "backend_udev",
+    "backend_drm",
+    "backend_gbm",
+    "backend_egl",
+    "backend_libinput",
+    "backend_session_libseat",
     "wayland_frontend",
     "desktop",
 ]

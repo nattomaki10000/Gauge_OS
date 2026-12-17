@@ -17,9 +17,10 @@
 
 ## 状態
 
-Phase 0 スパイク完了。`gauge-comp` は既存セッションの中でネストして動き、
-xdg-shell ウィンドウの表示・移動・リサイズ・フォーカスができる骨格。
-実描画の確認と、TTYから直接起動する udev/DRM バックエンドはこれから。
+Phase 0 スパイク完了（QEMU VMのsway内でネスト実行し、foot表示を実地確認済み）。
+Phase 1 として、TTYから直接起動する udev/DRM バックエンド
+（DRM/KMS + GBM/EGL + libinput + libseat、単一出力、ソフトウェアカーソル）を
+実装した。VMでのTTY直接起動の実地確認はこれから。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
 アーティファクトとして配布する。

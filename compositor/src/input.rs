@@ -1,7 +1,7 @@
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, Keysym, ModifiersState},
@@ -60,12 +60,54 @@ impl Compositor {
                 match action {
                     KeyAction::None => {}
                     KeyAction::Quit => self.loop_signal.stop(),
-                    KeyAction::SpawnTerminal => crate::spawn_terminal(self.config.terminal.as_deref()),
+                    KeyAction::SpawnTerminal => {
+                        crate::spawn_terminal(self.config.terminal.as_deref())
+                    }
+                    KeyAction::VtSwitch(vt) => {
+                        // Only meaningful on the udev backend; nested runs
+                        // have no session and ignore this.
+                        if let Some(udev) = self.udev.as_mut() {
+                            udev.change_vt(vt);
+                        }
+                    }
                 }
             }
-            InputEvent::PointerMotion { .. } => {}
+            InputEvent::PointerMotion { event, .. } => {
+                // Relative motion (libinput mice on the udev backend).
+                let Some(output) = self.space.outputs().next() else {
+                    return;
+                };
+                let output_geo = self.space.output_geometry(output).unwrap();
+
+                let pointer = self.seat.get_pointer().unwrap();
+                let mut pos = pointer.current_location() + event.delta();
+                // Clamp to the output so the cursor cannot get lost.
+                pos.x = pos.x.clamp(
+                    output_geo.loc.x as f64,
+                    (output_geo.loc.x + output_geo.size.w - 1) as f64,
+                );
+                pos.y = pos.y.clamp(
+                    output_geo.loc.y as f64,
+                    (output_geo.loc.y + output_geo.size.h - 1) as f64,
+                );
+
+                let serial = SERIAL_COUNTER.next_serial();
+                let under = self.surface_under(pos);
+                pointer.motion(
+                    self,
+                    under,
+                    &MotionEvent {
+                        location: pos,
+                        serial,
+                        time: event.time(),
+                    },
+                );
+                pointer.frame(self);
+            }
             InputEvent::PointerMotionAbsolute { event, .. } => {
-                let output = self.space.outputs().next().unwrap();
+                let Some(output) = self.space.outputs().next() else {
+                    return;
+                };
 
                 let output_geo = self.space.output_geometry(output).unwrap();
 
@@ -136,12 +178,12 @@ impl Compositor {
             InputEvent::PointerAxis { event, .. } => {
                 let source = event.source();
 
-                let horizontal_amount = event
-                    .amount(Axis::Horizontal)
-                    .unwrap_or_else(|| event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.);
-                let vertical_amount = event
-                    .amount(Axis::Vertical)
-                    .unwrap_or_else(|| event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.);
+                let horizontal_amount = event.amount(Axis::Horizontal).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Horizontal).unwrap_or(0.0) * 15.0 / 120.
+                });
+                let vertical_amount = event.amount(Axis::Vertical).unwrap_or_else(|| {
+                    event.amount_v120(Axis::Vertical).unwrap_or(0.0) * 15.0 / 120.
+                });
                 let horizontal_amount_discrete = event.amount_v120(Axis::Horizontal);
                 let vertical_amount_discrete = event.amount_v120(Axis::Vertical);
 
@@ -183,17 +225,28 @@ enum KeyAction {
     None,
     Quit,
     SpawnTerminal,
+    VtSwitch(i32),
 }
 
-/// Compositor keybinds (Phase 0, deliberately minimal):
+/// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
+const XF86_SWITCH_VT_1: u32 = 0x1008_FE01;
+const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
+
+/// Compositor keybinds (deliberately minimal for now):
 ///
 /// - `Super+Return` — launch a terminal
 /// - `Super+Shift+Q` — quit the compositor
+/// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
+///   produced by xkb when Ctrl+Alt+F<n> is pressed)
 fn process_keybind(modifiers: ModifiersState, keysym: Keysym) -> Option<KeyAction> {
     if modifiers.logo && keysym == Keysym::Return {
         Some(KeyAction::SpawnTerminal)
     } else if modifiers.logo && modifiers.shift && keysym == Keysym::Q {
         Some(KeyAction::Quit)
+    } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
+        Some(KeyAction::VtSwitch(
+            (keysym.raw() - XF86_SWITCH_VT_1 + 1) as i32,
+        ))
     } else {
         None
     }

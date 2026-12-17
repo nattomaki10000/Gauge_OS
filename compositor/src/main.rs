@@ -1,16 +1,17 @@
-//! gauge-comp — the Gauge OS compositor (Phase 0 spike).
+//! gauge-comp — the Gauge OS compositor.
 //!
 //! Gauge OS is a railway-themed original desktop environment; see
 //! `../CONCEPT.md` for the naming map (session "Gauge OS", config dir
 //! `~/.config/gauge/`, `XDG_CURRENT_DESKTOP=Gauge`).
 //!
-//! Based on Smithay's `smallvil` example compositor (MIT License,
-//! Copyright (c) 2017 Victor Berger and Victoria Brekenfeld; see
+//! Based on Smithay's `smallvil` and `anvil` example compositors (MIT
+//! License, Copyright (c) 2017 Victor Berger and Victoria Brekenfeld; see
 //! `LICENSE-smithay.txt`).
 //!
-//! Current state: nested winit backend only (runs as a window inside an
-//! existing Wayland/X11 session). A udev/DRM backend for running on a TTY
-//! is the next step; see `src/backend/mod.rs`.
+//! Backends: nested `winit` (inside an existing Wayland/X11 session) and
+//! `udev`/DRM (directly on a TTY). `--backend auto|winit|udev` selects;
+//! `auto` (the default) uses winit when a host session is present and
+//! udev otherwise. See `src/backend/mod.rs`.
 
 #![allow(irrefutable_let_patterns)]
 
@@ -24,34 +25,119 @@ mod state;
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
 pub use state::Compositor;
 
+use backend::SelectedBackend;
+use config::BackendChoice;
+
+const USAGE: &str = "\
+gauge-comp — Gauge OS compositor
+
+Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
+
+  --backend <name>  auto (default): winit inside a host session
+                    (WAYLAND_DISPLAY/DISPLAY set), udev/DRM on a TTY.
+                    Overrides `backend` in ~/.config/gauge/config.toml.
+  -c, --command     initial client to launch (default: a terminal)
+  -h, --help        show this help
+
+Keybinds: Super+Return launch terminal, Super+Shift+Q quit,
+Ctrl+Alt+F1..F12 switch VT (udev backend).";
+
+struct Args {
+    backend: Option<BackendChoice>,
+    command: Option<Vec<String>>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut backend = None;
+    let mut command = None;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}");
+                std::process::exit(0);
+            }
+            "--backend" => {
+                let value = args
+                    .next()
+                    .ok_or_else(|| "--backend requires a value (auto|winit|udev)".to_string())?;
+                backend = Some(BackendChoice::from_str(&value).ok_or_else(|| {
+                    format!("invalid --backend value {value:?} (auto|winit|udev)")
+                })?);
+            }
+            _ if arg.starts_with("--backend=") => {
+                let value = &arg["--backend=".len()..];
+                backend = Some(BackendChoice::from_str(value).ok_or_else(|| {
+                    format!("invalid --backend value {value:?} (auto|winit|udev)")
+                })?);
+            }
+            "-c" | "--command" => {
+                let rest: Vec<String> = args.by_ref().collect();
+                if rest.is_empty() {
+                    return Err("-c requires a command".to_string());
+                }
+                command = Some(rest);
+                break;
+            }
+            other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
+        }
+    }
+    Ok(Args { backend, command })
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
 
+    let args = parse_args().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+
     let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
-
     let display: Display<Compositor> = Display::new()?;
-
     let mut state = Compositor::new(&mut event_loop, display);
 
-    // Open a Wayland/X11 window for our nested compositor
-    crate::backend::winit::init_winit(&mut event_loop, &mut state)?;
+    let selected = backend::resolve(
+        args.backend,
+        state.config.backend,
+        backend::host_session_present(),
+    );
+    eprintln!("gauge-comp: backend = {}", selected.name());
+
+    match selected {
+        SelectedBackend::Winit => {
+            // Open a Wayland/X11 window for our nested compositor
+            backend::winit::init_winit(&mut event_loop, &mut state)?;
+        }
+        SelectedBackend::Udev => {
+            backend::udev::init_udev(&mut event_loop, &mut state)?;
+            // We are the session now: point clients at us and drop any
+            // stale host-session variables inherited from the TTY login.
+            unsafe {
+                std::env::remove_var("DISPLAY");
+                std::env::set_var("XDG_SESSION_TYPE", "wayland");
+                std::env::set_var("XDG_CURRENT_DESKTOP", "Gauge");
+                std::env::set_var("XDG_SESSION_DESKTOP", "gauge");
+            }
+        }
+    }
 
     // Set WAYLAND_DISPLAY to our socket name, so child processes connect to
     // this compositor rather than the host compositor
     unsafe { std::env::set_var("WAYLAND_DISPLAY", &state.socket_name) };
 
     eprintln!(
-        "gauge-comp: nested compositor on WAYLAND_DISPLAY={:?}",
+        "gauge-comp: compositor on WAYLAND_DISPLAY={:?}",
         state.socket_name
     );
     eprintln!("  Super+Return: launch terminal   Super+Shift+Q: quit");
 
     // Spawn an initial client, that will run under this compositor
-    spawn_initial_client(state.config.terminal.as_deref());
+    spawn_initial_client(args.command.as_deref(), state.config.terminal.as_deref());
 
     event_loop.run(None, &mut state, move |_| {
         // Compositor is running
     })?;
+
+    // Restore the TTY/DRM state before exiting (udev backend only).
+    state.udev_shutdown();
 
     Ok(())
 }
@@ -66,15 +152,11 @@ fn init_logging() {
 
 /// `-c/--command <cmd> [args...]` runs a specific client; without it a
 /// terminal is launched (see [`spawn_terminal`]).
-fn spawn_initial_client(configured_terminal: Option<&str>) {
-    let mut args = std::env::args().skip(1);
-    match args.next().as_deref() {
-        Some("-c") | Some("--command") => {
-            if let Some(command) = args.next() {
-                let rest: Vec<String> = args.collect();
-                if let Err(err) = std::process::Command::new(&command).args(&rest).spawn() {
-                    eprintln!("failed to spawn {command:?}: {err}");
-                }
+fn spawn_initial_client(command: Option<&[String]>, configured_terminal: Option<&str>) {
+    match command {
+        Some([program, rest @ ..]) => {
+            if let Err(err) = std::process::Command::new(program).args(rest).spawn() {
+                eprintln!("failed to spawn {program:?}: {err}");
             }
         }
         _ => spawn_terminal(configured_terminal),

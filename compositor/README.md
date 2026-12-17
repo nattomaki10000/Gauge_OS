@@ -9,24 +9,42 @@
 - 設定ディレクトリ: `~/.config/gauge/`（`config.toml`）
 - 環境変数: `XDG_CURRENT_DESKTOP=Gauge`、`XDG_SESSION_DESKTOP=gauge`（セッション統合時に設定）
 
-## 現在の状態（Phase 0 スパイク、2026-12-17）
+## 現在の状態（Phase 1 進行中、2026-12-17）
 
-Smithay のサンプルコンポジタ **smallvil**（MIT、`LICENSE-smithay.txt` 参照）を土台に、
-最小限の骨格を作った段階。
+Smithay のサンプルコンポジタ **smallvil** と **anvil**（MIT、
+`LICENSE-smithay.txt` 参照）を土台にした骨格。Phase 0（winit ネスト）は
+QEMU VM の sway 内で foot 表示まで実地確認済み。Phase 1 の第一歩として
+udev/DRM バックエンドを実装した（VM での TTY 直接起動の実地確認はこれから）。
 
-できること（コード上）:
+できること:
 
-- winit バックエンドで、既存の Wayland/X11 セッションの中にネストして起動
-- xdg-shell ウィンドウの表示、移動・リサイズ（グラブ）、クリックでフォーカス
+- **バックエンド選択**: `--backend auto|winit|udev`（デフォルト `auto`）。
+  `auto` はホストセッションがあれば（`WAYLAND_DISPLAY` / `DISPLAY` 設定時）
+  winit ネスト、無ければ udev/DRM。設定ファイルの `backend` でも選べ、
+  CLI が優先。つまり TTY で素の `gauge-comp` と打てば DRM バックエンド、
+  sway の中で打てばネストになる
+- winit バックエンド: 既存の Wayland/X11 セッションの中にネストして起動
+- udev バックエンド: libseat セッション + DRM/KMS + GBM/EGL（GLES）+
+  libinput。TTY から直接起動し、単一出力（まず virtio-gpu 前提）に表示。
+  カーソルは DRM カーソルプレーンを使わずソフトウェア描画
+  （virtio-gpu でカーソルが逆さまになる問題の回避）。直接スキャンアウトは
+  使わず全画面コンポジット。`Ctrl+Alt+F1..F12` で VT 切替
+  （libseat の pause/activate で libinput と DRM を suspend/resume）
+- xdg-shell ウィンドウの表示、移動・リサイズ（グラブ）、クリックでフォーカス、
+  新規ウィンドウへの自動フォーカス
 - クリップボード／D&D（data-device）、ポップアップ
 - `Super+Return`: ターミナル起動（設定 `terminal` → `$TERMINAL` → foot → weston-terminal）
-- `Super+Shift+Q`: コンポジタ終了
+- `Super+Shift+Q`: コンポジタ終了（udev では TTY に戻る）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
-- 設定スタブ: `~/.config/gauge/config.toml` の `terminal` と `default_layout`
-  （`floating` / `tiling` / `fullscreen`）を読む。ファイルが無くてもデフォルトで動く
+- 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
+  （`floating` / `tiling` / `fullscreen`）、`backend`
+  （`auto` / `winit` / `udev`）を読む。ファイルが無くてもデフォルトで動く
+- 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
+  （通常は libseat のシートから自動選択）
 
-まだ無いもの: udev/DRM バックエンド（TTYから直接起動）、ワークスペース（番線）、
-タイル配置、layer-shell（バー等のシェル接続）、日本語入力（fcitx5）、XWayland、
+まだ無いもの: ワークスペース（番線）、タイル配置、複数出力・ホットプラグ
+再構成、layer-shell（バー等のシェル接続）、日本語入力（fcitx5）、
+linux-dmabuf（クライアントは shm 経路）、XWayland、
 セッションファイル／greetd 統合。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
@@ -43,8 +61,9 @@ ON/OFF・方式選択できる形で足す。レイアウトは `LayoutMode` enu
 | Rust | stable 1.100.1（rustup、minimal profile）で確認 | Smithay master は edition 2024 / rust-version 1.88 |
 | 依存クレート全体 | `Cargo.lock` で固定 | 再現性のため lock ファイルをコミット対象にする |
 
-Smithay の feature は最小限: `backend_winit`、`wayland_frontend`、`desktop`
-（`default-features = false`）。udev バックエンド追加時に feature を足す。
+Smithay の feature: `backend_winit`、`backend_udev`、`backend_drm`、
+`backend_gbm`、`backend_egl`、`backend_libinput`、`backend_session_libseat`、
+`wayland_frontend`、`desktop`（`default-features = false`）。
 
 ## ビルド依存（Ubuntu Server）
 
@@ -60,8 +79,8 @@ sudo apt install -y build-essential pkg-config clang \
 ```
 
 `libdisplay-info-dev` は 24.04（noble）にも存在する（0.1.1）ことを確認済み。
-現時点の winit バックエンドだけなら全部は要らないが、次段の udev バックエンドで
-使うものまで含めた一覧。
+udev バックエンドのビルドには `libudev-dev` / `libinput-dev` / `libgbm-dev` /
+`libseat-dev` / `libdrm-dev` が必要（GitHub Actions の apt 依存にも含まれている）。
 
 Rust は rustup で:
 
@@ -104,6 +123,10 @@ debug バイナリは約145MB（strip で約17MB）。
 つまり「こちらでビルドした gauge-comp をゲストへコピーして試す」運用が可能で、
 ゲスト内コンパイルは必須ではない。
 
+udev バックエンド追加後のバイナリは `libgbm.so.1` / `libseat.so.1` /
+`libinput.so.10` / `libudev.so.1` / `libdrm.so.2` / `libxkbcommon.so.0` に
+動的リンクする（release 約13MB）。ゲスト側ランタイムパッケージは下記参照。
+
 ## GitHub Actions でビルドする（推奨フロー）
 
 低スペックVMでコンパイルしないための本命フロー。ワークフローは
@@ -117,70 +140,97 @@ debug バイナリは約145MB（strip で約17MB）。
 3. ワークフロー実行結果から artifact **gauge-comp** をダウンロード
 4. QEMUゲストへコピーして実行（ゲスト内コンパイル不要）
 
-ゲスト側に必要な実行時パッケージ（ネスト先セッションとターミナル含む）:
+ゲスト側に必要な実行時パッケージ（ターミナル含む）:
 
 ```sh
-sudo apt install -y sway foot libxkbcommon0 libwayland-client0 libwayland-egl1 libegl1 mesa-utils
+sudo apt install -y --no-install-recommends foot fonts-dejavu-core \
+  libseat1 libinput10 libgbm1 libdrm2 libegl1 \
+  libwayland-client0 libwayland-egl1 libxkbcommon0
 chmod +x gauge-comp
-# sway セッションの中のターミナルで:
-./gauge-comp
 ```
 
-## VMで試す（ネスト実行）
+ネスト実行（sway の中）では追加で sway が必要。TTY 直接起動では sway は不要で、
+libseat は logind バックエンドを使うため seatd のインストールも通常は不要
+（Ubuntu Server の logind で足りる想定。未確認）。
+
+## VMで試す
 
 動作確認はVMが基本で、実機投入は完成後。VMの作り方は
-[`../VM-SETUP.md`](../VM-SETUP.md)（QEMU/KVM + virtio-gpu 本命、VirtualBox 予備）。
-ゲストは Ubuntu Server 26.04 LTS 推奨、24.04 LTS でも可。
+[`../VM-SETUP.md`](../VM-SETUP.md)（QEMU/KVM + virtio-gpu 本命、VirtualBox 予備）、
+手順チェックリストは [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md)。
+ゲストは Ubuntu Server 24.04 LTS（CI と同じ版が一番確実）。
 
-現時点では gauge-comp は**既存セッションの中でネストして**動く。Ubuntu Server
-素の状態にはセッションが無いので、ゲストに軽量なホスト側コンポジタと
-ターミナルを入れて、その中で gauge-comp を起動する:
+### TTYから直接起動（udev/DRM バックエンド）
+
+VMコンソールのTTYでログインし（SSH越しでは起動できない）、
+アーティファクトを置いた場所で:
 
 ```sh
-# ゲスト内（例: sway をホスト側セッションに使う場合）
-sudo apt install -y sway foot mesa-utils
-# TTYから sway を起動し、その中のターミナルで:
-cd compositor
-cargo run            # ネストした gauge-comp のウィンドウが開き、中で foot が起動する
+chmod +x ~/gauge-comp
+~/gauge-comp            # auto: TTYなので udev/DRM バックエンドになる
+# 明示するなら: ~/gauge-comp --backend udev
+```
+
+- 画面全体が Gauge OS の画面になり、foot が開いてそのまま文字が打てるはず
+- `Super+Return` でターミナル追加、`Super+Shift+Q` で終了してTTYに戻る
+- `Ctrl+Alt+F2` 等で別VTへ切り替え、`Ctrl+Alt+F1`（起動したVT）で戻れるはず。
+  固まらないことが確認ポイント
+- マウスカーソルはソフトウェア描画なので、向きが正しいはず
+  （逆さまなら記録してほしい。切り分け欄は VM-CHECKLIST.md）
+- 起動に失敗したら、TTYに出たエラーメッセージをそのまま記録する。
+  GPU選択がおかしい場合は `GAUGE_DRM_DEVICE=/dev/dri/card0 ~/gauge-comp`
+
+### ネスト実行（winit バックエンド、従来通り）
+
+sway の中のターミナルで:
+
+```sh
+~/gauge-comp            # auto: ホストセッションがあるので winit ネスト
+# 明示するなら: ~/gauge-comp --backend winit
 ```
 
 - gauge-comp のウィンドウ内が「Gauge OS の画面」。中で開いた foot が
-  gauge-comp のクライアント。`Super+Return` でターミナル追加、
-  `Super+Shift+Q` で終了（ホスト側セッションのキーバインドと衝突する場合は
-  ホスト側を変えるか、ウィンドウを閉じて終了）
-- 任意クライアントで試す: `cargo run -- -c foot` / `./target/debug/gauge-comp -c weston-terminal`
+  gauge-comp のクライアント。`Super+Return` / `Super+Shift+Q` は
+  ホスト側セッションのキーバインドと衝突する場合がある
+  （その場合はウィンドウを閉じるか Ctrl+C で終了）
+- 任意クライアントで試す: `~/gauge-comp -c foot`
 - VirtualBox で描画が黒画面・クラッシュする場合は `LIBGL_ALWAYS_SOFTWARE=1` を
   付けてソフトウェア描画に落とす（詳細は VM-SETUP.md）
-- udev バックエンドが入れば、TTYから直接 `gauge-comp` を起動する形になる（次段）
 
 ## 確認済み／未確認
 
-確認済み（この開発VM: Ubuntu 24.04.5 LTS x86_64）:
+確認済み:
 
-- `cargo check` / `cargo clippy` / `cargo build` / `cargo build --release`
-  すべて成功（警告なし）。`target/debug/gauge-comp` と
-  `target/release/gauge-comp`（約11MB）生成
-- 実行すると Wayland ソケットを作成するところまでは進み、ホスト側ディスプレイが
-  無い環境では `neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set`
-  で終了する（想定通り）
+- Phase 0: 西村さんの QEMU VM（virtio-gpu、Ubuntu Server 24.04）で sway 内に
+  ネスト起動し、foot 表示を実地確認済み（2026-12-17。実行時に
+  `libwayland-egl1` が必要だった）
+- この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
+  `cargo check` / `cargo clippy -- -D warnings` / `cargo test`（6件）/
+  `cargo build --release` すべて成功（警告なし、release 約13MB）
+- ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
+  `--backend winit` は従来通りホストセッション無しエラーで、
+  どちらもパニックせず終了する。`--help` と不正な `--backend` 値の
+  エラーも確認済み
 
-未確認:
+未確認（VM実地確認が必要）:
 
-- **VM内での実描画・入力**（この開発VMにはディスプレイ/GPUが無いため未検証。
-  西村さんのVMでのネスト実行が最初の実地確認になる）
+- **udev/DRM バックエンドの実描画・入力**: TTY直接起動、foot表示と入力、
+  Super+Return / Super+Shift+Q、VT切替で固まらないこと、
+  ソフトウェアカーソルの向き、マウス（相対移動）・キーボード
+- libseat が logind バックエンドでそのまま使えるか（seatd 追加が要るか）
 - Ubuntu 26.04 での apt パッケージ名とビルド
 - 実機GPU（Intel/AMD/NVIDIA）での動作。VM確認済みと実機未確認は分けて記録する
 
 ## 次のステップ
 
-1. VMでネスト実行し、foot の表示・移動・リサイズ・フォーカス・キーバインドを確認
-2. udev バックエンド（DRM/KMS + libinput + libseat）で TTY 直接起動
-3. ワークスペース（番線）とレイアウト混在（`LayoutMode` を番線ごとの状態に）
-4. layer-shell 対応と `gauge-shell`（発車標バー／ランチャー、別プロセス）
-5. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
-6. 設定の本実装（TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
+1. VMで TTY 直接起動（udev/DRM）を確認する（手順は VM-CHECKLIST.md）
+2. ワークスペース（番線）とレイアウト混在（`LayoutMode` を番線ごとの状態に）
+3. layer-shell 対応と `gauge-shell`（発車標バー／ランチャー、別プロセス）
+4. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
+5. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+   （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
 
 ## ライセンス
 
-土台にした Smithay smallvil は MIT License（`LICENSE-smithay.txt`）。
+土台にした Smithay smallvil / anvil は MIT License（`LICENSE-smithay.txt`）。
 このプロジェクト自体のライセンスは未決定。
