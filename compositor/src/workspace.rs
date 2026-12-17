@@ -97,6 +97,10 @@ fn split_len(total: i32, parts: usize, index: usize) -> i32 {
 pub struct Workspace {
     pub space: Space<Window>,
     pub layout: LayoutMode,
+    /// Usable area for tiling/fullscreen: the output geometry minus
+    /// layer-shell exclusive zones (e.g. the 発車標バー）. Set by the
+    /// compositor; `None` until an output exists.
+    area: Option<Rectangle<i32, Logical>>,
     /// All windows belonging to this workspace, in arrival order
     /// (号車順）. Includes windows hidden by fullscreen mode.
     pub windows: Vec<Window>,
@@ -116,6 +120,7 @@ impl Workspace {
         Self {
             space: Space::default(),
             layout,
+            area: None,
             windows: Vec::new(),
             last_focused: None,
             fullscreen_target: None,
@@ -136,8 +141,24 @@ impl Workspace {
     }
 
     fn output_geometry(&self) -> Option<Rectangle<i32, Logical>> {
+        if let Some(area) = self.area {
+            return Some(area);
+        }
         let output = self.space.outputs().next()?;
         self.space.output_geometry(output)
+    }
+
+    /// Set the usable area (output minus exclusive zones) and
+    /// re-arrange if it changed.
+    pub fn set_area(&mut self, area: Rectangle<i32, Logical>) {
+        if self.area != Some(area) {
+            self.area = Some(area);
+            self.apply_layout();
+        }
+    }
+
+    pub fn area(&self) -> Option<Rectangle<i32, Logical>> {
+        self.area
     }
 
     fn saved(&self, surface: &WlSurface) -> Option<Rectangle<i32, Logical>> {
@@ -310,7 +331,9 @@ impl Workspace {
                 // position if it has one, else at the origin. Size is
                 // left to the client unless we have a saved one.
                 let saved = self.saved(&surface);
-                let loc = saved.map(|g| g.loc).unwrap_or_default();
+                let loc = saved
+                    .map(|g| g.loc)
+                    .unwrap_or_else(|| self.area.map(|a| a.loc).unwrap_or_default());
                 self.space.map_element(window.clone(), loc, false);
                 configure(window, saved.map(|g| g.size), false, false);
             } else {

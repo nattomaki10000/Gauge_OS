@@ -6,7 +6,8 @@
 作っている部品は主に2つ。
 
 - `gauge-comp`: コンポジタ（画面描画とウィンドウ管理の核）
-- `gauge-shell`: シェル（発車標バー、ランチャーなど。未着手）
+- `gauge-shell`: シェル（発車標バーなど。別プロセス。当面は同一バイナリの
+  `gauge-comp shell` サブコマンドとして配布）
 
 ## フェーズ
 
@@ -28,15 +29,21 @@
       Super+Shift+1..9 入換、番線ごとに最後のフォーカスを記憶）
 - [x] 混在レイアウト実装（番線ごとに普通／編成／特急、Super+T で循環、
       フローティング位置・サイズの復帰付き）
-- [ ] **番線・混在レイアウトの VM 実地確認 ← いまここ**
-- [ ] layer-shell 対応（シェルを載せる土台）
+- [x] 番線・混在レイアウトの VM 実地確認（2026-12-17 西村さん確認）
+- [x] layer-shell 対応（anchor/margin/exclusive zone、keyboard
+      interactivity none/exclusive/on-demand、タイル・全画面は
+      exclusive zone を除いた領域に配置）
+- [x] 最小の発車標バー（`gauge-comp shell` を別プロセスで自動起動。
+      番線番号・占有ドット・レイアウト記号・時計。設定 `shell` /
+      `shell_command` / `bar_height` / `bar_position` で選択可。
+      状態受け渡しは当面 `$XDG_RUNTIME_DIR/gauge/state.json`）
+- [ ] **発車標バーの VM 実地確認 ← いまここ**
 - [ ] XWayland
 - [ ] 日本語入力（fcitx5 + Mozc、text-input-v3 + input-method-v2）
-- [ ] 最小バー
 
 ### Phase 2: 日常使用 — 未着手
 
-- [ ] gauge-shell（発車標バー／ランチャー／オーバービュー）
+- [ ] gauge-shell の拡充（ランチャー／オーバービュー。発車標バーは Phase 1 で最小版）
 - [ ] 通知（車内放送）、ロック（入庫）、スクリーンショット
 - [ ] 画面共有（portal）、音量・輝度・ネットワーク
 - [ ] 設定ファイル整備、自動起動、greetd ログインセッション

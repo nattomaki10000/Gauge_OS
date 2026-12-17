@@ -13,6 +13,13 @@ path = "src/main.rs"
 [dependencies]
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 bitflags = "2"
+# Shell client (`gauge-comp shell`, the 発車標バー）: a plain Wayland
+# client of our own compositor, in the same binary so distribution
+# stays a single artifact. Versions match what Smithay already pulls.
+wayland-client = "0.31"
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+# localtime_r for the bar clock.
+libc = "0.2"
 
 [dependencies.smithay]
 # Pinned to an exact git revision (see README "Pinned versions").

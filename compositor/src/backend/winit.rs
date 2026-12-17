@@ -13,6 +13,8 @@ use smithay::{
     utils::{Rectangle, Transform},
 };
 
+use smithay::desktop::layer_map_for_output;
+
 use crate::Compositor;
 
 pub fn init_winit(
@@ -63,7 +65,10 @@ pub fn init_winit(
                         None,
                         None,
                     );
-                    // Tiling/fullscreen geometry follows the output.
+                    // Layer surfaces re-arrange, then tiling/fullscreen
+                    // geometry follows the (exclusive-zone-aware) area.
+                    layer_map_for_output(&output).arrange();
+                    state.sync_usable_area();
                     state.apply_all_layouts();
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
@@ -101,6 +106,14 @@ pub fn init_winit(
                             |_, _| Some(output.clone()),
                         )
                     });
+                    for layer in layer_map_for_output(&output).layers() {
+                        layer.send_frame(
+                            &output,
+                            state.start_time.elapsed(),
+                            Some(Duration::ZERO),
+                            |_, _| Some(output.clone()),
+                        );
+                    }
 
                     state.refresh();
                     let _ = state.display_handle.flush_clients();

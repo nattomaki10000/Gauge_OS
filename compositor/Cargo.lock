@@ -369,8 +369,11 @@ name = "gauge-comp"
 version = "0.1.0"
 dependencies = [
  "bitflags",
+ "libc",
  "smithay",
  "tracing-subscriber",
+ "wayland-client",
+ "wayland-protocols-wlr",
 ]
 
 [[package]]

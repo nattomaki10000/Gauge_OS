@@ -20,7 +20,9 @@ mod config;
 mod grabs;
 mod handlers;
 mod input;
+mod shell;
 mod state;
+mod state_file;
 mod workspace;
 
 use smithay::reexports::{calloop::EventLoop, wayland_server::Display};
@@ -33,6 +35,7 @@ const USAGE: &str = "\
 gauge-comp — Gauge OS compositor
 
 Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
+       gauge-comp shell   run the 発車標バー shell (spawned by the compositor)
 
   --backend <name>  auto (default): winit inside a host session
                     (WAYLAND_DISPLAY/DISPLAY set), udev/DRM on a TTY.
@@ -91,6 +94,11 @@ fn parse_args() -> Result<Args, String> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     init_logging();
 
+    // Shell subcommand: same binary, separate process (see src/shell.rs).
+    if std::env::args().nth(1).as_deref() == Some("shell") {
+        return shell::run();
+    }
+
     let args = parse_args().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
 
     let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
@@ -133,6 +141,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!(
         "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+Shift+Q: quit"
     );
+
+    // Publish the initial state for the shell, then start it (unless
+    // disabled). The shell is a separate process; if it dies the
+    // compositor keeps running and does not restart it.
+    state.publish_state();
+    if state.config.shell {
+        spawn_shell(state.config.shell_command.as_deref());
+    }
 
     // Spawn an initial client, that will run under this compositor
     spawn_initial_client(args.command.as_deref(), state.config.terminal.as_deref());
@@ -188,4 +204,48 @@ pub(crate) fn spawn_terminal(configured: Option<&str>) {
         }
     }
     eprintln!("no terminal found; install foot (sudo apt install foot) or set $TERMINAL");
+}
+
+/// Spawn the shell （発車標バー） as a child process.
+///
+/// Default is this same binary with the `shell` subcommand;
+/// `shell_command` in the config replaces it with an external command
+/// (split on whitespace; no shell quoting). A watcher thread logs if
+/// the shell exits — it is not restarted.
+fn spawn_shell(shell_command: Option<&str>) {
+    let mut command = match shell_command {
+        Some(cmd) if !cmd.trim().is_empty() => {
+            let mut parts = cmd.split_whitespace();
+            let Some(program) = parts.next() else {
+                return;
+            };
+            let mut command = std::process::Command::new(program);
+            command.args(parts);
+            command
+        }
+        _ => match std::env::current_exe() {
+            Ok(exe) => {
+                let mut command = std::process::Command::new(exe);
+                command.arg("shell");
+                command
+            }
+            Err(err) => {
+                eprintln!("gauge-comp: cannot find own executable for shell: {err}");
+                return;
+            }
+        },
+    };
+    command.env("GAUGE_STATE_FILE", state_file::state_file_path());
+    match command.spawn() {
+        Ok(mut child) => {
+            eprintln!("gauge-comp: shell started (pid {})", child.id());
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) => {
+                    eprintln!("gauge-comp: shell exited ({status}); not restarting");
+                }
+                Err(err) => eprintln!("gauge-comp: shell wait failed: {err}"),
+            });
+        }
+        Err(err) => eprintln!("gauge-comp: failed to spawn shell: {err}"),
+    }
 }

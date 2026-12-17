@@ -103,6 +103,38 @@ impl BackendChoice {
     }
 }
 
+/// Where the 発車標 bar sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BarPosition {
+    #[default]
+    Top,
+    Bottom,
+}
+
+impl BarPosition {
+    fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "top" => Some(Self::Top),
+            "bottom" => Some(Self::Bottom),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// Default bar height in logical pixels.
+pub const DEFAULT_BAR_HEIGHT: u32 = 32;
+
+pub fn clamp_bar_height(n: u32) -> u32 {
+    n.clamp(16, 128)
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Terminal command for Super+Return. `None` = $TERMINAL, then foot,
@@ -116,6 +148,15 @@ pub struct Config {
     pub workspaces: usize,
     /// Whether Super+T cycles the current workspace's layout mode.
     pub layout_cycle_key: bool,
+    /// Whether to auto-start the shell （発車標バー） as a child process.
+    pub shell: bool,
+    /// External shell command (split on whitespace) replacing the
+    /// built-in `gauge-comp shell`. `None` = built-in.
+    pub shell_command: Option<String>,
+    /// Bar height in logical pixels, clamped to 16..=128.
+    pub bar_height: u32,
+    /// Bar position: top or bottom edge.
+    pub bar_position: BarPosition,
 }
 
 impl Default for Config {
@@ -126,6 +167,10 @@ impl Default for Config {
             backend: BackendChoice::default(),
             workspaces: DEFAULT_WORKSPACES,
             layout_cycle_key: true,
+            shell: true,
+            shell_command: None,
+            bar_height: DEFAULT_BAR_HEIGHT,
+            bar_position: BarPosition::default(),
         }
     }
 }
@@ -183,6 +228,24 @@ impl Config {
                     "false" => self.layout_cycle_key = false,
                     _ => {}
                 },
+                "shell" => match value {
+                    "true" => self.shell = true,
+                    "false" => self.shell = false,
+                    _ => {}
+                },
+                "shell_command" if !value.is_empty() => {
+                    self.shell_command = Some(value.to_string())
+                }
+                "bar_height" => {
+                    if let Ok(n) = value.parse::<u32>() {
+                        self.bar_height = clamp_bar_height(n);
+                    }
+                }
+                "bar_position" => {
+                    if let Some(position) = BarPosition::from_str(value) {
+                        self.bar_position = position;
+                    }
+                }
                 _ => {}
             }
         }
@@ -209,6 +272,10 @@ mod tests {
         assert!(config.terminal.is_none());
         assert_eq!(config.workspaces, DEFAULT_WORKSPACES);
         assert!(config.layout_cycle_key);
+        assert!(config.shell);
+        assert!(config.shell_command.is_none());
+        assert_eq!(config.bar_height, DEFAULT_BAR_HEIGHT);
+        assert_eq!(config.bar_position, BarPosition::Top);
     }
 
     #[test]
@@ -241,6 +308,24 @@ mod tests {
         assert_eq!(config.workspaces, 1);
         config.parse("workspaces = not-a-number\n");
         assert_eq!(config.workspaces, 1);
+    }
+
+    #[test]
+    fn parses_shell_and_bar_keys() {
+        let mut config = Config::default();
+        config.parse(
+            "shell = false\n\
+             shell_command = \"my-shell --flag\"\n\
+             bar_height = 999\n\
+             bar_position = \"bottom\"\n",
+        );
+        assert!(!config.shell);
+        assert_eq!(config.shell_command.as_deref(), Some("my-shell --flag"));
+        assert_eq!(config.bar_height, 128);
+        assert_eq!(config.bar_position, BarPosition::Bottom);
+        config.parse("bar_height = 1\nbar_position = \"left\"\n");
+        assert_eq!(config.bar_height, 16);
+        assert_eq!(config.bar_position, BarPosition::Bottom);
     }
 
     #[test]

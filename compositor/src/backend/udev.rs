@@ -46,7 +46,10 @@ use smithay::{
         },
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
-    desktop::space::{SpaceRenderElements, space_render_elements},
+    desktop::{
+        layer_map_for_output,
+        space::{SpaceRenderElements, space_render_elements},
+    },
     input::pointer::{CursorImageAttributes, CursorImageStatus},
     output::{Mode as WlMode, Output, PhysicalProperties},
     reexports::{
@@ -554,6 +557,14 @@ impl Compositor {
                     |_, _| Some(output.clone()),
                 )
             });
+            for layer in layer_map_for_output(&output).layers() {
+                layer.send_frame(
+                    &output,
+                    self.start_time.elapsed(),
+                    Some(Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
             self.refresh();
             let _ = self.display_handle.flush_clients();
         }

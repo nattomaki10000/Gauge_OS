@@ -15,7 +15,7 @@ use smithay::{
     },
 };
 
-use super::xdg_shell;
+use super::{layer_shell, xdg_shell};
 
 impl CompositorHandler for Compositor {
     fn compositor_state(&mut self) -> &mut CompositorState {
@@ -39,6 +39,7 @@ impl CompositorHandler for Compositor {
         };
 
         xdg_shell::handle_commit(self, surface);
+        layer_shell::handle_layer_commit(self, surface);
         // Resize grabs only exist on the current 番線 (floating mode).
         let mut space = std::mem::take(self.space_mut());
         resize_grab::handle_commit(&mut space, surface);

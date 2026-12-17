@@ -10,6 +10,8 @@ use smithay::{
     utils::SERIAL_COUNTER,
 };
 
+use smithay::wayland::shell::wlr_layer::Layer;
+
 use crate::state::Compositor;
 
 impl Compositor {
@@ -154,15 +156,36 @@ impl Compositor {
                 let button_state = event.state();
 
                 if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
-                    // Only the current 番線 is hit-tested.
-                    let clicked = self
-                        .space()
-                        .element_under(pointer.current_location())
-                        .map(|(w, _loc)| w.clone());
-                    if let Some(window) = &clicked {
-                        self.space_mut().raise_element(window, true);
+                    let pos = pointer.current_location();
+                    // Overlay/top layer surfaces sit above windows.
+                    // On-demand/exclusive ones take keyboard focus on
+                    // click; `none` ones (e.g. the 発車標バー） never
+                    // steal it, and clicking them keeps window focus.
+                    let upper_layer = self.layer_under(pos, &[Layer::Overlay, Layer::Top]);
+                    match upper_layer {
+                        Some((layer, surface, _)) => {
+                            if layer.can_receive_keyboard_focus() {
+                                self.focus_layer_surface(surface);
+                            }
+                        }
+                        None => {
+                            // Only the current 番線 is hit-tested.
+                            let clicked =
+                                self.space().element_under(pos).map(|(w, _loc)| w.clone());
+                            if let Some(window) = &clicked {
+                                self.space_mut().raise_element(window, true);
+                                self.focus_window(clicked);
+                            } else if let Some((layer, surface, _)) =
+                                self.layer_under(pos, &[Layer::Bottom, Layer::Background])
+                            {
+                                if layer.can_receive_keyboard_focus() {
+                                    self.focus_layer_surface(surface);
+                                }
+                            } else {
+                                self.focus_window(None);
+                            }
+                        }
                     }
-                    self.focus_window(clicked);
                 };
 
                 pointer.button(

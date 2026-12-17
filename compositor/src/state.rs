@@ -1,7 +1,7 @@
 use std::{ffi::OsString, sync::Arc};
 
 use smithay::{
-    desktop::{PopupManager, Space, Window, WindowSurfaceType},
+    desktop::{LayerSurface, PopupManager, Space, Window, WindowSurfaceType, layer_map_for_output},
     input::{Seat, SeatState, keyboard::Keysym, pointer::CursorImageStatus},
     output::Output,
     reexports::{
@@ -19,7 +19,10 @@ use smithay::{
         compositor::{CompositorClientState, CompositorState},
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
-        shell::xdg::XdgShellState,
+        shell::{
+            wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
+            xdg::XdgShellState,
+        },
         shm::ShmState,
         socket::ListeningSocketSource,
     },
@@ -27,6 +30,7 @@ use smithay::{
 
 use crate::{
     config::LayoutMode,
+    state_file::{ShellState, WorkspaceState},
     workspace::{Workspace, surface_of},
 };
 
@@ -53,6 +57,14 @@ pub struct Compositor {
     // Smithay State
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
+    pub layer_shell_state: WlrLayerShellState,
+    /// Layer surfaces created before any output existed; mapped once
+    /// an output appears.
+    pub pending_layers: Vec<(LayerSurface, String)>,
+    /// The (single, for now) output, once a backend created it.
+    pub output: Option<Output>,
+    /// Last state JSON written for the shell, to avoid rewriting.
+    published_state: Option<String>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
@@ -80,6 +92,7 @@ impl Compositor {
         // Initialize protocols needed for displaying windows
         let compositor_state = CompositorState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let shm_state = ShmState::new::<Self>(&dh, vec![]);
         let popups = PopupManager::default();
 
@@ -129,6 +142,10 @@ impl Compositor {
 
             compositor_state,
             xdg_shell_state,
+            layer_shell_state,
+            pending_layers: Vec::new(),
+            output: None,
+            published_state: None,
             shm_state,
             output_manager_state,
             seat_state,
@@ -203,9 +220,74 @@ impl Compositor {
     /// Map an output into every workspace so each 番線 can arrange and
     /// render against it when it becomes current.
     pub fn map_output(&mut self, output: &Output) {
+        self.output = Some(output.clone());
         for workspace in &mut self.workspaces {
             workspace.space.map_output(output, (0, 0));
-            workspace.apply_layout();
+        }
+        // Map any layer surfaces that arrived before the output.
+        let pending = std::mem::take(&mut self.pending_layers);
+        if !pending.is_empty() {
+            let mut map = layer_map_for_output(output);
+            for (layer, _namespace) in pending {
+                let _ = map.map_layer(&layer);
+            }
+            drop(map);
+        }
+        self.sync_usable_area();
+        self.apply_all_layouts();
+    }
+
+    /// Recompute the usable area (output minus layer-shell exclusive
+    /// zones, e.g. the 発車標バー） and push it to every workspace.
+    /// Returns true if the area changed.
+    pub fn sync_usable_area(&mut self) -> bool {
+        let Some(output) = self.output.clone() else {
+            return false;
+        };
+        let Some(output_geo) = self.space().output_geometry(&output) else {
+            return false;
+        };
+        let zone = {
+            let mut map = layer_map_for_output(&output);
+            map.arrange();
+            map.non_exclusive_zone()
+        };
+        let area = smithay::utils::Rectangle::new(output_geo.loc + zone.loc, zone.size);
+        let mut changed = false;
+        for workspace in &mut self.workspaces {
+            if workspace.area() != Some(area) {
+                changed = true;
+            }
+            workspace.set_area(area);
+        }
+        changed
+    }
+
+    /// Snapshot for the shell state file.
+    pub fn shell_state(&self) -> ShellState {
+        ShellState {
+            current: self.current_workspace,
+            workspaces: self
+                .workspaces
+                .iter()
+                .map(|ws| WorkspaceState {
+                    occupied: !ws.windows.is_empty(),
+                    layout: ws.layout,
+                })
+                .collect(),
+        }
+    }
+
+    /// Write the shell state file if it changed since last time.
+    pub fn publish_state(&mut self) {
+        let json = self.shell_state().to_json();
+        if self.published_state.as_deref() == Some(json.as_str()) {
+            return;
+        }
+        let path = crate::state_file::state_file_path();
+        match crate::state_file::write_state(&path, &self.shell_state()) {
+            Ok(()) => self.published_state = Some(json),
+            Err(err) => eprintln!("gauge-comp: failed to write {}: {err}", path.display()),
         }
     }
 
@@ -216,17 +298,95 @@ impl Compositor {
         }
     }
 
+    /// Topmost layer surface under `pos` on one of `layers`, with the
+    /// surface and its location. `pos` is in global logical coords.
+    pub fn layer_under(
+        &self,
+        pos: Point<f64, Logical>,
+        layers: &[Layer],
+    ) -> Option<(LayerSurface, WlSurface, Point<f64, Logical>)> {
+        let output = self.output.as_ref()?;
+        let output_geo = self.space().output_geometry(output)?;
+        let map = layer_map_for_output(output);
+        for layer_kind in layers {
+            if let Some(layer) = map.layer_under(*layer_kind, pos - output_geo.loc.to_f64()) {
+                let layer_loc = map.layer_geometry(layer)?.loc;
+                if let Some((surface, loc)) = layer.surface_under(
+                    pos - output_geo.loc.to_f64() - layer_loc.to_f64(),
+                    WindowSurfaceType::ALL,
+                ) {
+                    return Some((
+                        layer.clone(),
+                        surface,
+                        (loc + layer_loc + output_geo.loc).to_f64(),
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub fn surface_under(
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        self.space()
+        // Overlay/top layers above windows, bottom/background below.
+        if let Some((_, surface, loc)) = self.layer_under(pos, &[Layer::Overlay, Layer::Top]) {
+            return Some((surface, loc));
+        }
+        if let Some(found) = self
+            .space()
             .element_under(pos)
             .and_then(|(window, location)| {
                 window
                     .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
                     .map(|(s, p)| (s, (p + location).to_f64()))
             })
+        {
+            return Some(found);
+        }
+        self.layer_under(pos, &[Layer::Bottom, Layer::Background])
+            .map(|(_, surface, loc)| (surface, loc))
+    }
+
+    /// The topmost layer surface demanding exclusive keyboard focus
+    /// (top/overlay layer only, per wlr-layer-shell convention).
+    pub fn exclusive_layer_surface(&self) -> Option<WlSurface> {
+        self.layer_shell_state
+            .layer_surfaces()
+            .rev()
+            .find(|layer| {
+                layer.alive()
+                    && layer.with_cached_state(|state| {
+                        state.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                            && matches!(state.layer, Layer::Top | Layer::Overlay)
+                    })
+            })
+            .map(|layer| layer.wl_surface().clone())
+    }
+
+    /// Give keyboard focus to a layer surface (exclusive / on-demand),
+    /// deactivating windows.
+    pub fn focus_layer_surface(&mut self, surface: WlSurface) {
+        if self
+            .seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .as_ref()
+            == Some(&surface)
+        {
+            return; // already focused; called every frame for exclusive
+        }
+        for candidate in &self.workspace().windows {
+            candidate.set_activated(false);
+            candidate.toplevel().unwrap().send_pending_configure();
+        }
+        if let Some(keyboard) = self.seat.get_keyboard()
+            && keyboard.current_focus().as_ref() != Some(&surface)
+        {
+            let serial = SERIAL_COUNTER.next_serial();
+            keyboard.set_focus(self, Some(surface), serial);
+        }
     }
 
     /// Find a window on any workspace (for commits/popups, which can
@@ -288,6 +448,7 @@ impl Compositor {
     pub fn add_window(&mut self, window: Window) {
         self.workspace_mut().add_window(window.clone());
         self.focus_window(Some(window));
+        self.publish_state();
     }
 
     /// 転線: switch to workspace `index` (0-based). Focus goes to the
@@ -321,6 +482,7 @@ impl Compositor {
             index + 1,
             self.workspace().layout.name()
         );
+        self.publish_state();
     }
 
     /// 入換: move the focused window to workspace `index`, staying on
@@ -345,6 +507,7 @@ impl Compositor {
         self.focus_window(fallback);
         self.refresh_pointer_focus();
         eprintln!("gauge-comp: 車両を{}番線へ入換", index + 1);
+        self.publish_state();
     }
 
     /// Super+T: cycle the current 番線's layout
@@ -373,6 +536,7 @@ impl Compositor {
             self.current_workspace + 1,
             next.name()
         );
+        self.publish_state();
     }
 
     /// Per-frame housekeeping: drop destroyed windows on every 番線,
@@ -396,6 +560,23 @@ impl Compositor {
             self.refresh_pointer_focus();
         }
         self.popups.cleanup();
+        if let Some(output) = self.output.clone() {
+            layer_map_for_output(&output).cleanup();
+        }
+        // Exclusive layer surfaces hold keyboard focus while they live;
+        // when they go away, hand focus back to a window.
+        if let Some(surface) = self.exclusive_layer_surface() {
+            self.focus_layer_surface(surface);
+        } else if let Some(keyboard) = self.seat.get_keyboard()
+            && let Some(focus) = keyboard.current_focus()
+            && self.find_window(&focus).is_none()
+        {
+            // Focus was on a layer surface that is gone or no longer
+            // exclusive.
+            let target = self.space().elements().last().cloned();
+            self.focus_window(target);
+        }
+        self.publish_state();
     }
 }
 

@@ -5,7 +5,9 @@
 [`../DESIGN.md`](../DESIGN.md) を参照。
 
 - セッション名: Gauge OS（将来 `gauge.desktop`）
-- コンポジタ: `gauge-comp`（このクレート）／シェル: `gauge-shell`（未着手、別プロセス）
+- コンポジタ: `gauge-comp`（このクレート）／シェル: 別プロセス
+  （当面は同一バイナリの `gauge-comp shell` サブコマンド。配布を単一
+  アーティファクトに保つため）
 - 設定ディレクトリ: `~/.config/gauge/`（`config.toml`）
 - 環境変数: `XDG_CURRENT_DESKTOP=Gauge`、`XDG_SESSION_DESKTOP=gauge`（セッション統合時に設定）
 
@@ -16,7 +18,8 @@ Smithay のサンプルコンポジタ **smallvil** と **anvil**（MIT、
 QEMU VM の sway 内で foot 表示まで実地確認済み。Phase 1 の第一歩として
 udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示・キー入力・
 カーソル正常まで実地確認済み。続いて番線（ワークスペース）と
-混在レイアウトの基礎を実装した（VM 実地確認はこれから）。
+混在レイアウトの基礎を実装し、VM で実地確認済み。さらに layer-shell
+対応と最小の発車標バーを実装した（VM 実地確認はこれから）。
 
 できること:
 
@@ -57,20 +60,37 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     クライアントからの fullscreen 要求でもその番線が特急になる
   - 普通へ戻ると、タイル／全画面前の位置・サイズに復帰する
     （タイル中に開いたウィンドウはタイル時のサイズが初期値）
+- **layer-shell**（wlr-layer-shell）: background/bottom/top/overlay の
+  順序、anchor、margin、exclusive zone を尊重する。タイル（編成）・
+  全画面（特急）の配置領域は exclusive zone を除いた範囲になる。
+  keyboard interactivity は none（フォーカスを奪わない）/ exclusive
+  （top・overlay のみ、生きている間キーボードフォーカスを保持）/
+  on-demand（クリックでフォーカス）に対応。出力リサイズ時に再配置
+- **発車標バー**（シェル）: コンポジタ起動時に子プロセスとして自動起動
+  （`gauge-comp shell`。落ちてもコンポジタは継続し、再起動はしない）。
+  黒地にLED橙で、番線番号1..N（現在を強調、ウィンドウのある番線に
+  ドット）、現在の番線のレイアウト記号（□普通／田編成／■特急）、
+  時計（HH:MM）を内蔵ビットマップで描画。フォントファイル不要
+  - 状態受け渡しは当面 `$XDG_RUNTIME_DIR/gauge/state.json`
+    （コンポジタが転線・入換・モード切替・ウィンドウ開閉時に書き、
+    シェルがポーリングで読む）。将来プロトコル化する
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
   （`auto` / `winit` / `udev`）、`workspaces`（番線数、デフォルト9）、
-  `layout_cycle_key`（Super+T の有効/無効、デフォルト有効）を読む。
+  `layout_cycle_key`（Super+T の有効/無効、デフォルト有効）、
+  `shell`（バーの自動起動、デフォルト有効）、`shell_command`
+  （外部シェルへの差し替え。空白区切りで分割、クォート非対応）、
+  `bar_height`（デフォルト32、16..=128にクランプ）、
+  `bar_position`（`top` / `bottom`、デフォルト `top`）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
-まだ無いもの: 複数出力・ホットプラグ再構成、layer-shell（バー等の
-シェル接続）、日本語入力（fcitx5）、linux-dmabuf（クライアントは
-shm 経路）、XWayland、セッションファイル／greetd 統合。
-番線表示（発車標バー）はシェル側の仕事で、現状はキー操作と
-ログ（`gauge-comp: 2番線 (tiling)` 等）でのみ確認できる。
+まだ無いもの: 複数出力・ホットプラグ再構成、日本語入力（fcitx5）、
+linux-dmabuf（クライアントは shm 経路）、XWayland、
+セッションファイル／greetd 統合、ランチャー／オーバービュー等の
+シェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -236,6 +256,10 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
 6. `Super+1` で1番線へ戻る: 元のウィンドウが表示され、フォーカスも戻る
 7. `Super+Shift+2` でフォーカス中ウィンドウを2番線へ入換:
    表示は1番線のまま、そのウィンドウだけ消える。`Super+2` で確認
+8. 発車標バー: 画面上部に黒地・LED橙のバーが出て、番線番号（現在が
+   強調、ウィンドウのある番線にドット）、レイアウト記号、時計が
+   表示される。転線・Super+T で表示が追従する。編成・特急でも
+   ウィンドウがバーの下に潜らない（exclusive zone）
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -243,6 +267,10 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
 workspaces = 4
 default_layout = "tiling"
 layout_cycle_key = true
+shell = true
+bar_height = 32
+bar_position = "top"
+# shell_command = "my-shell --flag"  # 外部シェルに差し替える場合
 ```
 
 ## 確認済み／未確認
@@ -255,10 +283,12 @@ layout_cycle_key = true
 - udev/DRM バックエンド: 西村さんの QEMU VM で TTY 直接起動し、
   foot 表示・キー入力・ウィンドウ表示・ソフトウェアカーソルの向き正常を
   実地確認済み（2026-12-17。VT 切替はホスト側にキーが取られるため未確認）
+- 番線・混在レイアウト: 西村さんの QEMU VM で実地確認済み（2026-12-17）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
-  `cargo check` / `cargo clippy -- -D warnings` / `cargo test`（16件:
-  番線数クランプ、レイアウト循環、キー割当、タイル分割の隙間なし等）/
-  `cargo build --release` すべて成功（警告なし、release 約13MB）
+  `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
+  `cargo test`（26件: 番線数クランプ、レイアウト循環、キー割当、
+  タイル分割、状態ファイルの読み書き、バー描画レイアウト等）/
+  `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
   どちらもパニックせず終了する。`--help` と不正な `--backend` 値の
@@ -266,10 +296,10 @@ layout_cycle_key = true
 
 未確認（VM実地確認が必要）:
 
-- **番線・混在レイアウトの実描画・入力**: Super+1..9 転線とフォーカス復帰、
-  Super+Shift+1..9 入換、Super+T の普通→編成→特急→普通の循環と
-  ジオメトリ復帰、タイル配置の見た目、全画面表示と他ウィンドウの非表示、
-  隠れた番線のウィンドウへ入力が行かないこと（両バックエンド）
+- **発車標バーの実描画**: バーの表示位置・高さ、番線強調と占有ドット、
+  レイアウト記号、時計、転線・モード切替への追従、編成・特急で
+  ウィンドウがバーに潜らないこと、バーがフォーカスを奪わないこと、
+  シェルを kill してもコンポジタとウィンドウが残ること（両バックエンド）
 - VT切替で固まらないこと（ホスト側にキーが取られる場合は
   virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
@@ -277,11 +307,9 @@ layout_cycle_key = true
 
 ## 次のステップ
 
-1. VMで番線・混在レイアウトを確認する（下記「VMで試す」参照）
-2. layer-shell 対応と `gauge-shell`（発車標バー／ランチャー、別プロセス。
-   番線表示はここで付く）
-3. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
-4. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+1. VMで発車標バーを確認する（上記「VMで試す」8参照）
+2. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
+3. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
    （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
 
 ## ライセンス
