@@ -1,0 +1,60 @@
+name: Build gauge-comp
+
+# Gauge OS compositor CI.
+# Assumes the repository root is this directory (wayland-desktop/),
+# with the Rust crate in compositor/. Builds on Ubuntu 24.04 so the
+# resulting binary (glibc 2.39) runs on Ubuntu 24.04 and newer guests.
+# Download the gauge-comp artifact from the workflow run and run it
+# inside the QEMU guest's session — no compiling in the guest needed.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: compositor
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang \
+            libwayland-dev libxkbcommon-dev libudev-dev libinput-dev \
+            libgbm-dev libegl1-mesa-dev libseat-dev libdrm-dev \
+            libpixman-1-dev libdisplay-info-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: compositor
+
+      - name: cargo check
+        run: cargo check --locked
+
+      - name: cargo clippy
+        run: cargo clippy --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --locked
+
+      - name: cargo build (release)
+        run: cargo build --release --locked
+
+      - name: Upload gauge-comp binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: gauge-comp
+          path: compositor/target/release/gauge-comp
+          if-no-files-found: error
