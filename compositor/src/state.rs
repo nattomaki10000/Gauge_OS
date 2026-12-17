@@ -17,6 +17,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
         selection::data_device::DataDeviceState,
         shell::{
@@ -25,6 +26,8 @@ use smithay::{
         },
         shm::ShmState,
         socket::ListeningSocketSource,
+        text_input::TextInputManagerState,
+        virtual_keyboard::VirtualKeyboardManagerState,
     },
 };
 
@@ -69,6 +72,12 @@ pub struct Compositor {
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
     pub data_device_state: DataDeviceState,
+    /// text-input-v3 (apps), input-method-v2 (fcitx5) and
+    /// virtual-keyboard-v1 (keys fcitx5 forwards) globals.
+    /// See `crate::handlers::input_method`.
+    pub text_input_manager_state: TextInputManagerState,
+    pub input_method_manager_state: InputMethodManagerState,
+    pub virtual_keyboard_manager_state: VirtualKeyboardManagerState,
     pub popups: PopupManager,
 
     pub seat: Seat<Self>,
@@ -100,6 +109,17 @@ impl Compositor {
 
         // Data device is responsible for clipboard and drag-and-drop
         let data_device_state = DataDeviceState::new::<Self>(&dh);
+
+        // Japanese input: text-input-v3 for apps, input-method-v2 for
+        // fcitx5, virtual-keyboard-v1 for keys fcitx5 forwards.
+        // NOTE: any client may bind the input-method / virtual-keyboard
+        // globals for now (same as Smithay's anvil). Restricting them
+        // to the input method process we spawned is future work.
+        let text_input_manager_state = TextInputManagerState::new::<Self>(&dh);
+        let input_method_manager_state =
+            InputMethodManagerState::new::<Self, _>(&dh, |_client| true);
+        let virtual_keyboard_manager_state =
+            VirtualKeyboardManagerState::new::<Self, _>(&dh, |_client| true);
 
         // A seat is a group of keyboards, pointer and touch devices.
         // A seat typically has a pointer and maintains a keyboard focus and a pointer focus.
@@ -150,6 +170,9 @@ impl Compositor {
             output_manager_state,
             seat_state,
             data_device_state,
+            text_input_manager_state,
+            input_method_manager_state,
+            virtual_keyboard_manager_state,
             popups,
             seat,
             suppressed_keys: Vec::new(),

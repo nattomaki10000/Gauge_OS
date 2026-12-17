@@ -37,9 +37,14 @@
       番線番号・占有ドット・レイアウト記号・時計。設定 `shell` /
       `shell_command` / `bar_height` / `bar_position` で選択可。
       状態受け渡しは当面 `$XDG_RUNTIME_DIR/gauge/state.json`）
-- [ ] **発車標バーの VM 実地確認 ← いまここ**
+- [x] 発車標バーの VM 実地確認（2026-12-17 西村さん確認）
+- [x] 日本語入力対応の実装（text-input-v3 + input-method-v2 +
+      virtual-keyboard-v1、候補ウィンドウ表示、Super系キーバインド優先、
+      fcitx5 自動起動。設定 `input_method` / `input_method_command` で選択可。
+      ゲスト側手順は VM-CHECKLIST.md §8）
+- [ ] **日本語入力の VM 実地確認 ← いまここ**（fcitx5 + fcitx5-mozc +
+      日本語フォントをゲストへ入れて foot で変換確認）
 - [ ] XWayland
-- [ ] 日本語入力（fcitx5 + Mozc、text-input-v3 + input-method-v2）
 
 ### Phase 2: 日常使用 — 未着手
 

@@ -144,6 +144,122 @@ Phase 0（sway内ネスト）でマウスカーソルが逆さまだった件の
 
 記録: （日付・どの画面で・どう見えたか）
 
+## 8. 日本語入力（fcitx5 + Mozc、Phase 1）
+
+gauge-comp は text-input-v3 + input-method-v2 に対応し、起動時に fcitx5 を
+子プロセスとして自動起動する（設定 `input_method = false` で無効化可）。
+ゲスト側はパッケージと fcitx5 の初期設定だけ用意すればよい。
+
+### パッケージ（最小構成、15GB制約向け）
+
+```sh
+sudo apt update
+sudo apt install -y --no-install-recommends fcitx5 fcitx5-mozc fonts-ipaexfont-gothic dbus-user-session
+df -h /
+```
+
+- `fcitx5`: 本体。Wayland モジュール（fcitx5-module-wayland）は依存の
+  `fcitx5-modules` に含まれる。`--no-install-recommends` で Qt の設定画面
+  （fcitx5-config-qt）等は入れない（設定は下記のファイルで直接行う）
+- `fcitx5-mozc`: Mozc エンジン（mozc-server 含む、約20MB）
+- `fonts-ipaexfont-gothic`: 日本語フォント（約6MB）。foot と候補ウィンドウの
+  日本語表示用。`fonts-noto-cjk` は約91MBあるので15GB構成ではこちらが軽い
+- `dbus-user-session`: fcitx5 が使うセッションバス（小さい）。sway 導入時に
+  入っている場合もあるが、最小構成のゲストでは明示しておく
+
+### fcitx5 の初期設定（コピペで作成）
+
+Mozc を有効化するプロファイルと、切替キー（Ctrl+Space / 半角全角）の設定:
+
+```sh
+mkdir -p ~/.config/fcitx5
+cat > ~/.config/fcitx5/profile <<'EOF'
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=mozc
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=mozc
+Layout=
+
+[GroupOrder]
+0=Default
+EOF
+cat > ~/.config/fcitx5/config <<'EOF'
+[Hotkey]
+EnumerateWithTriggerKeys=True
+
+[Hotkey/TriggerKeys]
+0=Control+space
+1=Zenkaku_Hankaku
+
+[Hotkey/ActivateKeys]
+0=Hangul_Hanja
+
+[Hotkey/DeactivateKeys]
+0=Hangul_Romaja
+
+[Behavior]
+ActiveByDefault=False
+EOF
+```
+
+- キーボードが日本語配列の場合は profile の `Default Layout=us` を `jp` に、
+  `Name=keyboard-us` を `Name=keyboard-jp` に変える
+- 切替キーは fcitx5 のデフォルトでも Ctrl+Space だが、明示しておくと
+  切り分けが楽になる
+
+候補ウィンドウのフォントも日本語フォントにしておくと豆腐にならない:
+
+```sh
+mkdir -p ~/.config/fcitx5/conf
+cat > ~/.config/fcitx5/conf/classicui.conf <<'EOF'
+Font="IPAexGothic 12"
+MenuFont="IPAexGothic 12"
+EOF
+```
+
+### 試す
+
+新しいアーティファクトに差し替えて、TTYから直接起動する（§7と同じ）:
+
+```sh
+chmod +x ~/gauge-comp
+~/gauge-comp
+```
+
+起動ログに `gauge-comp: input method started: "fcitx5" (pid ...)` が出るはず。
+foot が開いたら:
+
+- [ ] foot で Ctrl+Space を押して `nihongo` と打つと、未確定文字列が表示される
+- [ ] Space を押すと変換候補ウィンドウがカーソルの近くに出る
+- [ ] Enter で確定し、「日本語」等が入力される
+- [ ] Ctrl+Space で英字入力に戻り、普通に打てる（キーが二重に入らない）
+- [ ] IME 有効中でも `Super+2`（転線）や `Super+Return` が効く
+- [ ] 転線先や別の foot でも日本語入力が追従する
+- [ ] 別TTY/SSHから `pkill fcitx5` してもコンポジタとウィンドウが残る
+      （日本語入力だけ止まる）
+
+うまくいかない場合:
+
+- ログに `could not start input method` が出る: fcitx5 が入っていない。
+  上のパッケージを入れる（入っていなくても gauge-comp 自体は正常起動する）
+- ログに `input method exited` がすぐ出る: fcitx5 が起動直後に落ちている。
+  `dbus-user-session` が入っているか、`echo $XDG_RUNTIME_DIR` が
+  `/run/user/<uid>` を指しているかを確認し、ログをそのまま記録する
+- Ctrl+Space で何も起きない: profile が読まれていない可能性。
+  `cat ~/.config/fcitx5/profile` で内容を確認し、gauge-comp を再起動する
+  （fcitx5 は gauge-comp 起動時に一緒に起動するので、設定変更後は再起動が必要）
+- 候補は出るが文字が豆腐（□）: 日本語フォントが入っていない。
+  `fc-list | grep -i ipaex` で確認する
+- 英字が二重に入る／入らない: そのまま症状を記録してほしい
+  （virtual keyboard 経由のキー転送まわりの切り分けが必要）
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -157,6 +273,7 @@ Phase 0（sway内ネスト）でマウスカーソルが逆さまだった件の
 | TTY直接起動で `failed to create libseat session` | SSH越しに実行していないか。VMコンソールのTTYから実行する。それでも駄目なら `sudo apt install -y seatd` して再試行し、結果を記録する |
 | TTY直接起動で `no GPU found` | `ls /dev/dri/` に card0 があるか。あれば `GAUGE_DRM_DEVICE=/dev/dri/card0 ~/gauge-comp` |
 | TTY直接起動で黒画面・固まる | `Ctrl+Alt+F2` で別VTへ逃げられるか。逃げられたらログを記録。逃げられない場合はVMを再起動し、その旨を記録する |
+| Ctrl+Spaceで日本語入力にならない | §8のパッケージと `~/.config/fcitx5/profile` を確認し、gauge-compを再起動する（fcitx5は同時起動）。起動ログの `input method started` の有無も記録する |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 

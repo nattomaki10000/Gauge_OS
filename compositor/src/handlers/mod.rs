@@ -1,4 +1,5 @@
 mod compositor;
+mod input_method;
 pub mod layer_shell;
 mod xdg_shell;
 

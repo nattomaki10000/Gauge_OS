@@ -17,6 +17,9 @@
 //! backend = "auto"           # "auto" | "winit" | "udev"
 //! workspaces = 9             # 番線の数 (1..=16 にクランプ)
 //! layout_cycle_key = true    # Super+T でレイアウト循環切替を有効にするか
+//! shell = true               # 発車標バーの自動起動
+//! input_method = true        # fcitx5（日本語入力）の自動起動
+//! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -157,6 +160,29 @@ pub struct Config {
     pub bar_height: u32,
     /// Bar position: top or bottom edge.
     pub bar_position: BarPosition,
+    /// Whether to auto-start the input method (fcitx5) as a child
+    /// process. Japanese input is a hard requirement, so this defaults
+    /// to on; if the command is not installed the compositor just logs
+    /// a warning and keeps running.
+    pub input_method: bool,
+    /// Input method command (split on whitespace; no shell quoting).
+    pub input_method_command: String,
+}
+
+/// Default input method command.
+pub const DEFAULT_INPUT_METHOD_COMMAND: &str = "fcitx5";
+
+/// Environment variables handed to child processes (terminal, shell,
+/// input method) so input methods work.
+///
+/// Wayland-native clients (foot, GTK4, Qt) talk to fcitx5 through
+/// text-input-v3 / input-method-v2 directly and need no environment
+/// variables; in particular `GTK_IM_MODULE` / `QT_IM_MODULE` must *not*
+/// be forced, as that would route them through the legacy IM modules
+/// instead of the Wayland protocol. `XMODIFIERS` is for X11/XWayland
+/// clients, which reach fcitx5 through XIM.
+pub fn input_method_env() -> [(&'static str, &'static str); 1] {
+    [("XMODIFIERS", "@im=fcitx")]
 }
 
 impl Default for Config {
@@ -171,6 +197,8 @@ impl Default for Config {
             shell_command: None,
             bar_height: DEFAULT_BAR_HEIGHT,
             bar_position: BarPosition::default(),
+            input_method: true,
+            input_method_command: DEFAULT_INPUT_METHOD_COMMAND.to_string(),
         }
     }
 }
@@ -246,6 +274,14 @@ impl Config {
                         self.bar_position = position;
                     }
                 }
+                "input_method" => match value {
+                    "true" => self.input_method = true,
+                    "false" => self.input_method = false,
+                    _ => {}
+                },
+                "input_method_command" if !value.is_empty() => {
+                    self.input_method_command = value.to_string()
+                }
                 _ => {}
             }
         }
@@ -276,6 +312,32 @@ mod tests {
         assert!(config.shell_command.is_none());
         assert_eq!(config.bar_height, DEFAULT_BAR_HEIGHT);
         assert_eq!(config.bar_position, BarPosition::Top);
+        assert!(config.input_method);
+        assert_eq!(config.input_method_command, DEFAULT_INPUT_METHOD_COMMAND);
+    }
+
+    #[test]
+    fn parses_input_method_keys() {
+        let mut config = Config::default();
+        config.parse(
+            "input_method = false\n\
+             input_method_command = \"fcitx5 --verbose\"\n",
+        );
+        assert!(!config.input_method);
+        assert_eq!(config.input_method_command, "fcitx5 --verbose");
+        // Invalid / empty values must not clobber the previous ones.
+        config.parse("input_method = yes\ninput_method_command = \"\"\n");
+        assert!(!config.input_method);
+        assert_eq!(config.input_method_command, "fcitx5 --verbose");
+        config.parse("input_method = true\n");
+        assert!(config.input_method);
+    }
+
+    #[test]
+    fn input_method_env_is_xmodifiers_only() {
+        // Wayland-native clients use text-input-v3 and need nothing;
+        // GTK_IM_MODULE / QT_IM_MODULE must not be forced.
+        assert_eq!(input_method_env(), [("XMODIFIERS", "@im=fcitx")]);
     }
 
     #[test]

@@ -142,6 +142,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+Shift+Q: quit"
     );
 
+    // Input method environment for child processes (terminal, shell,
+    // fcitx5 itself). Wayland-native clients need nothing (they use
+    // text-input-v3); XMODIFIERS is for X11/XWayland clients. Respect
+    // a value the user already set.
+    if state.config.input_method {
+        for (key, value) in config::input_method_env() {
+            if std::env::var_os(key).is_none() {
+                unsafe { std::env::set_var(key, value) };
+            }
+        }
+    }
+
     // Publish the initial state for the shell, then start it (unless
     // disabled). The shell is a separate process; if it dies the
     // compositor keeps running and does not restart it.
@@ -150,12 +162,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         spawn_shell(state.config.shell_command.as_deref());
     }
 
+    // Start the input method (fcitx5) before the initial client so it
+    // is ready when the terminal enables text input. Separate process;
+    // if it is not installed or dies, the compositor keeps running.
+    let input_method_pid = if state.config.input_method {
+        spawn_input_method(&state.config.input_method_command)
+    } else {
+        None
+    };
+
     // Spawn an initial client, that will run under this compositor
     spawn_initial_client(args.command.as_deref(), state.config.terminal.as_deref());
 
     event_loop.run(None, &mut state, move |_| {
         // Compositor is running
     })?;
+
+    // Stop the input method we started: unlike the shell it may keep
+    // running after losing its Wayland connection (it holds a D-Bus
+    // name), which would block the next session's fcitx5.
+    if let Some(pid) = input_method_pid {
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
 
     // Restore the TTY/DRM state before exiting (udev backend only).
     state.udev_shutdown();
@@ -247,5 +275,40 @@ fn spawn_shell(shell_command: Option<&str>) {
             });
         }
         Err(err) => eprintln!("gauge-comp: failed to spawn shell: {err}"),
+    }
+}
+
+/// Spawn the input method (default `fcitx5`) as a child process.
+///
+/// The command is split on whitespace (no shell quoting), like
+/// `shell_command`. A missing binary is only a warning: Japanese
+/// input is unavailable but the compositor runs normally. If the
+/// input method exits it is not restarted (log only).
+fn spawn_input_method(input_method_command: &str) -> Option<u32> {
+    let mut parts = input_method_command.split_whitespace();
+    let Some(program) = parts.next() else {
+        eprintln!("gauge-comp: input_method_command is empty; not starting input method");
+        return None;
+    };
+    match std::process::Command::new(program).args(parts).spawn() {
+        Ok(mut child) => {
+            let pid = child.id();
+            eprintln!("gauge-comp: input method started: {input_method_command:?} (pid {pid})");
+            std::thread::spawn(move || match child.wait() {
+                Ok(status) => {
+                    eprintln!("gauge-comp: input method exited ({status}); not restarting");
+                }
+                Err(err) => eprintln!("gauge-comp: input method wait failed: {err}"),
+            });
+            Some(pid)
+        }
+        Err(err) => {
+            eprintln!(
+                "gauge-comp: could not start input method {program:?}: {err} \
+                 (Japanese input unavailable; install fcitx5 + fcitx5-mozc, \
+                 or set input_method = false in ~/.config/gauge/config.toml)"
+            );
+            None
+        }
     }
 }

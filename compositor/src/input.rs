@@ -27,6 +27,14 @@ impl Compositor {
                 let mut suppressed_keys = std::mem::take(&mut self.suppressed_keys);
                 let layout_cycle_key = self.config.layout_cycle_key;
 
+                // The filter runs before Smithay forwards the key to
+                // the focused client or to an input-method keyboard
+                // grab (fcitx5), so compositor keybinds (Super+Return,
+                // Super+digit, Super+T, Super+Shift+Q, VT switch) win
+                // even while Japanese input is active. Keys fcitx5
+                // forwards back through its virtual keyboard bypass
+                // this path (see handlers::input_method), so they do
+                // not retrigger keybinds.
                 let action = self
                     .seat
                     .get_keyboard()

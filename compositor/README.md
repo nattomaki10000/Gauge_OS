@@ -19,7 +19,9 @@ QEMU VM の sway 内で foot 表示まで実地確認済み。Phase 1 の第一�
 udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示・キー入力・
 カーソル正常まで実地確認済み。続いて番線（ワークスペース）と
 混在レイアウトの基礎を実装し、VM で実地確認済み。さらに layer-shell
-対応と最小の発車標バーを実装した（VM 実地確認はこれから）。
+対応と最小の発車標バーを実装し、VM で実地確認済み。続いて日本語入力
+（text-input-v3 + input-method-v2 + virtual-keyboard-v1、fcitx5 自動起動）
+を実装した（VM 実地確認はこれから）。
 
 できること:
 
@@ -74,6 +76,30 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   - 状態受け渡しは当面 `$XDG_RUNTIME_DIR/gauge/state.json`
     （コンポジタが転線・入換・モード切替・ウィンドウ開閉時に書き、
     シェルがポーリングで読む）。将来プロトコル化する
+- **日本語入力**（fcitx5 + Mozc）: text-input-v3（アプリ側）と
+  input-method-v2（fcitx5側）に対応し、候補ウィンドウ（input popup
+  surface）はテキストカーソル矩形の位置に表示される（両バックエンド共通の
+  ウィンドウ描画経路に乗る）。fcitx5 が処理しなかったキーは
+  virtual-keyboard-v1 経由でフォーカス中アプリへ転送される
+  （キーボードグラブをバイパスするのでループしない）
+  - コンポジタのキーバインド（Super+Return / Super+数字 / Super+T /
+    Super+Shift+Q / VT切替）は、キーが fcitx5 のグラブへ渡る前に
+    判定されるので、IME 有効中でも優先される
+  - フォーカス移動・転線（番線切替）では text-input の enter/leave と
+    input-method の activate/deactivate が追従する
+  - fcitx5 はコンポジタ起動時に子プロセスとして自動起動する
+    （落ちてもコンポジタは継続し、再起動はしない。コンポジタ終了時に
+    SIGTERM で止める）。fcitx5 が入っていない環境では警告ログのみで
+    正常起動する。設定 `input_method = false` で無効化、
+    `input_method_command` でコマンド差し替え（空白区切り、クォート非対応）
+  - 子プロセスへ渡す環境変数は `XMODIFIERS=@im=fcitx` のみ（既に設定
+    されていれば尊重する）。Wayland ネイティブのアプリ（foot、GTK4、Qt）
+    は text-input-v3 で直接つながるため環境変数は不要で、
+    `GTK_IM_MODULE` / `QT_IM_MODULE` を強制すると旧来の IM モジュール
+    経由になってしまうので設定しない。`XMODIFIERS` は X11/XWayland
+    アプリ向け
+  - ゲスト側のパッケージと fcitx5 初期設定は
+    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §8 参照
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -82,12 +108,14 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `shell`（バーの自動起動、デフォルト有効）、`shell_command`
   （外部シェルへの差し替え。空白区切りで分割、クォート非対応）、
   `bar_height`（デフォルト32、16..=128にクランプ）、
-  `bar_position`（`top` / `bottom`、デフォルト `top`）を読む。
+  `bar_position`（`top` / `bottom`、デフォルト `top`）、
+  `input_method`（fcitx5 の自動起動、デフォルト有効）、
+  `input_method_command`（デフォルト `"fcitx5"`）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
-まだ無いもの: 複数出力・ホットプラグ再構成、日本語入力（fcitx5）、
+まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、XWayland、
 セッションファイル／greetd 統合、ランチャー／オーバービュー等の
 シェル拡充。
@@ -260,6 +288,11 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
    強調、ウィンドウのある番線にドット）、レイアウト記号、時計が
    表示される。転線・Super+T で表示が追従する。編成・特急でも
    ウィンドウがバーの下に潜らない（exclusive zone）
+9. 日本語入力: ゲストに fcitx5 + fcitx5-mozc + 日本語フォントを入れ、
+   fcitx5 の初期設定をしてから起動する（手順は
+   [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §8）。foot で Ctrl+Space
+   を押して `nihongo` と打つと変換候補が出て、Space で変換、Enter で
+   確定できるはず。IME 有効中でも Super+2 等の転線が効くこと
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -271,6 +304,8 @@ shell = true
 bar_height = 32
 bar_position = "top"
 # shell_command = "my-shell --flag"  # 外部シェルに差し替える場合
+input_method = true
+# input_method_command = "fcitx5"    # 入力メソッドを差し替える場合
 ```
 
 ## 確認済み／未確認
@@ -284,10 +319,12 @@ bar_position = "top"
   foot 表示・キー入力・ウィンドウ表示・ソフトウェアカーソルの向き正常を
   実地確認済み（2026-12-17。VT 切替はホスト側にキーが取られるため未確認）
 - 番線・混在レイアウト: 西村さんの QEMU VM で実地確認済み（2026-12-17）
+- 発車標バー: 西村さんの QEMU VM で実地確認済み（2026-12-17）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
   `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
-  `cargo test`（26件: 番線数クランプ、レイアウト循環、キー割当、
-  タイル分割、状態ファイルの読み書き、バー描画レイアウト等）/
+  `cargo test`（28件: 番線数クランプ、レイアウト循環、キー割当、
+  タイル分割、状態ファイルの読み書き、バー描画レイアウト、
+  日本語入力の設定パース等）/
   `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
@@ -296,10 +333,11 @@ bar_position = "top"
 
 未確認（VM実地確認が必要）:
 
-- **発車標バーの実描画**: バーの表示位置・高さ、番線強調と占有ドット、
-  レイアウト記号、時計、転線・モード切替への追従、編成・特急で
-  ウィンドウがバーに潜らないこと、バーがフォーカスを奪わないこと、
-  シェルを kill してもコンポジタとウィンドウが残ること（両バックエンド）
+- **日本語入力の実入力**: fcitx5 が自動起動すること、foot で Ctrl+Space
+  切替→ローマ字入力→変換候補ウィンドウがカーソル位置に出ること、
+  確定文字列が入ること、IME 有効中でも Super+数字等の転線が効くこと、
+  転線・フォーカス移動後も入力が追従すること、fcitx5 を kill しても
+  コンポジタとウィンドウが残ること（手順は VM-CHECKLIST.md §8）
 - VT切替で固まらないこと（ホスト側にキーが取られる場合は
   virt-manager の「キーの送信」から送る）
 - Ubuntu 26.04 での apt パッケージ名とビルド
@@ -307,9 +345,8 @@ bar_position = "top"
 
 ## 次のステップ
 
-1. VMで発車標バーを確認する（上記「VMで試す」8参照）
-2. text-input-v3 / input-method-v2 で fcitx5 + Mozc（日本語入力は必須要件）
-3. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
+1. VMで日本語入力を確認する（VM-CHECKLIST.md §8）
+2. XWayland、linux-dmabuf、複数出力・ホットプラグ、設定の本実装
    （TOML パーサ、キーバインド設定）、セッションファイルと greetd 統合
 
 ## ライセンス
