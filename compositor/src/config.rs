@@ -26,6 +26,7 @@
 //! screenshot_key = true      # PrintScreen / Super+Shift+S で撮影
 //! screenshot_dir = "~/Pictures"  # 撮影PNGの保存先（未指定は ~/Pictures）
 //! xresources = true          # XWayland起動後に xrdb -merge ~/.Xresources
+//! notifications = true       # 通知（車内放送）D-Busサービスをシェルで受けるか
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -196,6 +197,13 @@ pub struct Config {
     /// pick up font settings (e.g. xterm's double-size font for
     /// Japanese) without manual intervention.
     pub xresources: bool,
+    /// Whether the shell serves `org.freedesktop.Notifications`
+    /// （車内放送） and shows notification cards. Defaults to on;
+    /// if another daemon already owns the bus name the shell logs
+    /// a warning and runs without notifications. Only the built-in
+    /// shell provides this — an external `shell_command` replaces
+    /// it entirely.
+    pub notifications: bool,
 }
 
 /// Default input method command.
@@ -234,6 +242,7 @@ impl Default for Config {
             screenshot_key: true,
             screenshot_dir: None,
             xresources: true,
+            notifications: true,
         }
     }
 }
@@ -345,6 +354,11 @@ impl Config {
                     "false" => self.xresources = false,
                     _ => {}
                 },
+                "notifications" => match value {
+                    "true" => self.notifications = true,
+                    "false" => self.notifications = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -383,6 +397,20 @@ mod tests {
         assert!(config.screenshot_key);
         assert!(config.screenshot_dir.is_none());
         assert!(config.xresources);
+        assert!(config.notifications);
+    }
+
+    #[test]
+    fn parses_notifications_key() {
+        let mut config = Config::default();
+        config.parse("notifications = false\n");
+        assert!(!config.notifications);
+        // Invalid values must not clobber the previous one.
+        config.parse("notifications = yes\n");
+        assert!(!config.notifications);
+        config.parse("notifications = true\n");
+        assert!(config.notifications);
+        assert!(config.overview_key);
     }
 
     #[test]

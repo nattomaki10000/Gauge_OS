@@ -21,6 +21,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod launcher;
+mod notifications;
 mod overview;
 mod screenshot;
 mod shell;
@@ -38,7 +39,8 @@ const USAGE: &str = "\
 gauge-comp — Gauge OS compositor
 
 Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
-       gauge-comp shell   run the 発車標バー shell (spawned by the compositor)
+       gauge-comp shell   run the shell （発車標バー/発車/編成表/車内放送;
+                          spawned by the compositor)
 
   --backend <name>  auto (default): winit inside a host session
                     (WAYLAND_DISPLAY/DISPLAY set), udev/DRM on a TTY.

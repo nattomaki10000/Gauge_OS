@@ -1,5 +1,5 @@
-//! The Gauge OS shell: 発車標 (departure-board) bar, launcher （発車）
-//! and overview （編成表）.
+//! The Gauge OS shell: 発車標 (departure-board) bar, launcher （発車）,
+//! overview （編成表） and notifications （車内放送）.
 //!
 //! Runs as a separate process (`gauge-comp shell`, spawned by the
 //! compositor) so a shell crash never takes windows down. It is a
@@ -22,6 +22,14 @@
 //!   転線s to the chosen window's 番線 and focuses it (via
 //!   `command.json`, see `crate::state_file`), Esc closes. The
 //!   launcher and the overview are never open at the same time.
+//! - notifications （車内放送）: an `org.freedesktop.Notifications`
+//!   D-Bus service (see `crate::notifications`) whose cards stack
+//!   at the top-right in an overlay surface sized to the stack.
+//!   Keyboard interactivity `none`, so a card never steals focus
+//!   from the launcher/overview or the focused window; clicking a
+//!   card dismisses it. Created on demand, destroyed when the
+//!   stack empties. Setting `notifications = false` disables the
+//!   service entirely.
 //!
 //! Black background, LED orange foreground. The bar is drawn with a
 //! built-in bitmap font; the launcher uses a system font (IPAexGothic
@@ -38,6 +46,7 @@
 use std::{
     io::Write,
     os::unix::io::AsFd,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -54,6 +63,9 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     config::{BarPosition, Config, LayoutMode},
     launcher::LauncherState,
+    notifications::{
+        Notification, NotificationService, NotificationStore, Urgency, close_reason, start_service,
+    },
     overview::{OverviewRow, OverviewState, layout_label},
     state_file::{
         ShellCommand, ShellState, command_file_path, next_command_seq, read_state, state_file_path,
@@ -999,6 +1011,307 @@ pub fn draw_overview(
 }
 
 // ---------------------------------------------------------------------
+// Notifications （車内放送） drawing
+// ---------------------------------------------------------------------
+
+/// Card stack width in logical pixels (clamped to the output).
+pub const NOTIFICATION_WIDTH: u32 = 380;
+const NOTIF_PADDING: u32 = 14;
+const NOTIF_HEADER_HEIGHT: u32 = 20;
+const NOTIF_SUMMARY_LINE: u32 = 24;
+const NOTIF_BODY_LINE: u32 = 20;
+const NOTIF_CARD_GAP: u32 = 8;
+const NOTIF_QUEUED_HEIGHT: u32 = 22;
+/// Summary / body lines shown at most (the rest is ellipsized).
+const NOTIF_SUMMARY_MAX_LINES: usize = 2;
+const NOTIF_BODY_MAX_LINES: usize = 4;
+
+/// Alert red for critical notifications; light orange for body text
+/// (the departure-board palette, extended only where urgency needs
+/// to read at a glance).
+pub const COLOR_ALERT: u32 = 0xFFFF_4040;
+pub const COLOR_TEXT: u32 = 0xFFFF_C98A;
+const COLOR_CRITICAL_BG: u32 = 0xFF1A_0505;
+
+/// Wrap `text` to `max_width` (character-wise, so Japanese without
+/// spaces wraps too), honouring explicit newlines and capping at
+/// `max_lines` with an ellipsis on the last line.
+pub fn wrap_text(
+    font: Option<&fontdue::Font>,
+    text: &str,
+    px: f32,
+    max_width: u32,
+    max_lines: usize,
+) -> Vec<String> {
+    if max_lines == 0 {
+        return Vec::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    for paragraph in text.split('\n') {
+        let mut line = String::new();
+        for ch in paragraph.chars() {
+            if ch == ' ' && line.is_empty() {
+                continue; // no leading space on a fresh line
+            }
+            let candidate = format!("{line}{ch}");
+            if !line.is_empty() && text_width(font, &candidate, px) > max_width {
+                lines.push(std::mem::take(&mut line));
+                if ch != ' ' {
+                    line.push(ch);
+                }
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+    }
+    // Trailing empty paragraphs (from a final newline) add nothing.
+    while lines.len() > 1 && lines.last().is_some_and(|line| line.is_empty()) {
+        lines.pop();
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+        if let Some(last) = lines.last_mut() {
+            while !last.is_empty() && text_width(font, &format!("{last}…"), px) > max_width {
+                last.pop();
+            }
+            last.push('…');
+        }
+    }
+    lines
+}
+
+/// Wrapped summary/body lines for one card at this inner width.
+fn notification_lines(
+    notification: &Notification,
+    font: Option<&fontdue::Font>,
+    inner_width: u32,
+) -> (Vec<String>, Vec<String>) {
+    let summary = wrap_text(
+        font,
+        &notification.summary,
+        19.0,
+        inner_width,
+        NOTIF_SUMMARY_MAX_LINES,
+    );
+    let body = if notification.body.is_empty() {
+        Vec::new()
+    } else {
+        wrap_text(
+            font,
+            &notification.body,
+            15.0,
+            inner_width,
+            NOTIF_BODY_MAX_LINES,
+        )
+    };
+    (summary, body)
+}
+
+fn notification_card_height(
+    notification: &Notification,
+    font: Option<&fontdue::Font>,
+    inner_width: u32,
+) -> u32 {
+    let (summary, body) = notification_lines(notification, font, inner_width);
+    let mut height = 10 + NOTIF_HEADER_HEIGHT + summary.len() as u32 * NOTIF_SUMMARY_LINE;
+    if !body.is_empty() {
+        height += 2 + body.len() as u32 * NOTIF_BODY_LINE;
+    }
+    height + 12 // bottom padding, incl. the progress bar
+}
+
+/// Geometry of the card stack, shared by surface sizing, drawing
+/// and click hit-testing. Coordinates are surface-local; the
+/// surface itself is anchored top-right by the layer-shell setup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotificationLayout {
+    /// (y, height) per visible card, oldest first.
+    pub cards: Vec<(u32, u32)>,
+    /// Total stack height (cards + gaps + queued strip).
+    pub total_height: u32,
+}
+
+pub fn notification_layout(
+    notifications: &[Notification],
+    queued: usize,
+    font: Option<&fontdue::Font>,
+    width: u32,
+) -> NotificationLayout {
+    let inner_width = width.saturating_sub(NOTIF_PADDING * 2).max(40);
+    let mut cards = Vec::with_capacity(notifications.len());
+    let mut y = 0;
+    for notification in notifications {
+        let height = notification_card_height(notification, font, inner_width);
+        cards.push((y, height));
+        y += height + NOTIF_CARD_GAP;
+    }
+    let mut total_height = y.saturating_sub(NOTIF_CARD_GAP);
+    if queued > 0 && !notifications.is_empty() {
+        total_height += NOTIF_CARD_GAP + NOTIF_QUEUED_HEIGHT;
+    }
+    NotificationLayout {
+        cards,
+        total_height,
+    }
+}
+
+impl NotificationLayout {
+    /// Card index at surface-local `y`, if any.
+    pub fn card_at(&self, y: f64) -> Option<usize> {
+        if y < 0.0 {
+            return None;
+        }
+        let y = y as u32;
+        self.cards
+            .iter()
+            .position(|&(card_y, height)| y >= card_y && y < card_y + height)
+    }
+}
+
+/// (border, header, summary, body, background) per urgency.
+fn notification_colors(urgency: Urgency) -> (u32, u32, u32, u32, u32) {
+    match urgency {
+        Urgency::Low => (COLOR_DIM, COLOR_DIM, 0xFFCC_7000, COLOR_DIM, COLOR_BG),
+        Urgency::Normal => (COLOR_LED, COLOR_DIM, COLOR_LED, COLOR_TEXT, COLOR_BG),
+        Urgency::Critical => (
+            COLOR_ALERT,
+            COLOR_ALERT,
+            0xFFFF_FFFF,
+            COLOR_TEXT,
+            COLOR_CRITICAL_BG,
+        ),
+    }
+}
+
+/// Render the notification stack into an ARGB8888 pixel buffer.
+/// Outside the cards the buffer is fully transparent, so only the
+/// cards themselves catch pointer input.
+pub fn draw_notifications(
+    width: u32,
+    height: u32,
+    notifications: &[Notification],
+    queued: usize,
+    font: Option<&fontdue::Font>,
+    now: Instant,
+) -> Vec<u32> {
+    let mut canvas = Canvas::with_background(width, height, 0x0000_0000);
+    if width == 0 || height == 0 {
+        return canvas.pixels;
+    }
+    let layout = notification_layout(notifications, queued, font, width);
+    let inner_width = width.saturating_sub(NOTIF_PADDING * 2).max(40);
+
+    for (notification, &(card_y, card_height)) in notifications.iter().zip(&layout.cards) {
+        let (border, header_color, summary_color, body_color, background) =
+            notification_colors(notification.urgency);
+        // Card: dark panel, urgency-coloured border (2px; critical
+        // gets a thicker 3px frame).
+        canvas.fill_rect(0, card_y, width, card_height, background);
+        let frame = if notification.urgency == Urgency::Critical {
+            3
+        } else {
+            2
+        };
+        canvas.fill_rect(0, card_y, width, frame, border);
+        canvas.fill_rect(0, card_y + card_height - frame, width, frame, border);
+        canvas.fill_rect(0, card_y, frame, card_height, border);
+        canvas.fill_rect(width - frame, card_y, frame, card_height, border);
+
+        let inner_x = NOTIF_PADDING;
+        // Header: 車内放送 (+ 緊急 / 常時 markers), app name right.
+        let mut header = "車内放送".to_string();
+        if notification.urgency == Urgency::Critical {
+            header.push_str(" 緊急");
+        }
+        if notification.timeout.is_none() {
+            header.push_str(" ・常時");
+        }
+        let header_baseline = card_y + 10 + 15;
+        let header_width = canvas.draw_text_any(
+            font,
+            inner_x,
+            header_baseline,
+            14.0,
+            &header,
+            header_color,
+            inner_width,
+        );
+        if !notification.app_name.is_empty() {
+            let app_max = inner_width.saturating_sub(header_width + 12);
+            if app_max > 30 {
+                let app_width = text_width(font, &notification.app_name, 13.0).min(app_max);
+                canvas.draw_text_any(
+                    font,
+                    width - NOTIF_PADDING - app_width,
+                    header_baseline,
+                    13.0,
+                    &notification.app_name,
+                    COLOR_DIM,
+                    app_max,
+                );
+            }
+        }
+
+        // Summary, then body.
+        let (summary_lines, body_lines) = notification_lines(notification, font, inner_width);
+        let mut baseline = card_y + 10 + NOTIF_HEADER_HEIGHT + 19;
+        for line in &summary_lines {
+            canvas.draw_text_any(
+                font,
+                inner_x,
+                baseline,
+                19.0,
+                line,
+                summary_color,
+                inner_width,
+            );
+            baseline += NOTIF_SUMMARY_LINE;
+        }
+        if !body_lines.is_empty() {
+            // Summary lines advance 24px, body lines 20px; pull
+            // the first body baseline up by the difference, less
+            // the 2px gap after the summary.
+            baseline -= NOTIF_SUMMARY_LINE - NOTIF_BODY_LINE - 2;
+            for line in &body_lines {
+                canvas.draw_text_any(font, inner_x, baseline, 15.0, line, body_color, inner_width);
+                baseline += NOTIF_BODY_LINE;
+            }
+        }
+
+        // Remaining-time bar along the bottom edge (full and dim
+        // for persistent cards).
+        let bar_y = card_y + card_height - frame - 3;
+        canvas.fill_rect(inner_x, bar_y, inner_width, 3, COLOR_DARK);
+        match notification.remaining_fraction(now) {
+            Some(fraction) => {
+                let filled = (inner_width as f32 * fraction) as u32;
+                canvas.fill_rect(inner_x, bar_y, filled, 3, border);
+            }
+            None => canvas.fill_rect(inner_x, bar_y, inner_width, 3, COLOR_DIM),
+        }
+    }
+
+    // Queued strip: ほか N件 待機中.
+    if queued > 0 && !notifications.is_empty() {
+        let strip_y = layout.total_height - NOTIF_QUEUED_HEIGHT;
+        canvas.fill_rect(0, strip_y, width, NOTIF_QUEUED_HEIGHT, COLOR_BG);
+        canvas.fill_rect(0, strip_y, width, 1, COLOR_DIM);
+        canvas.draw_text_any(
+            font,
+            NOTIF_PADDING,
+            strip_y + 16,
+            13.0,
+            &format!("ほか {queued}件 待機中"),
+            COLOR_DIM,
+            inner_width,
+        );
+    }
+
+    canvas.pixels
+}
+
+// ---------------------------------------------------------------------
 // Wayland client
 // ---------------------------------------------------------------------
 
@@ -1008,6 +1321,7 @@ enum WindowKind {
     Bar,
     Launcher,
     Overview,
+    Notifications,
 }
 
 struct BufferSlot {
@@ -1105,6 +1419,7 @@ impl LayerWindow {
                 WindowKind::Bar => "bar",
                 WindowKind::Launcher => "launcher",
                 WindowKind::Overview => "overview",
+                WindowKind::Notifications => "notifications",
             };
             let path = format!("{dir}/gauge-{name}-{}-{slot_index}.shm", std::process::id());
             match std::fs::OpenOptions::new()
@@ -1179,6 +1494,23 @@ struct Shell {
     launcher_state: Option<LauncherState>,
     overview: Option<LayerWindow>,
     overview_state: Option<OverviewState>,
+    /// Notification card stack surface (created on demand).
+    notifications: Option<LayerWindow>,
+    /// Shared with the D-Bus service thread.
+    notification_store: Arc<Mutex<NotificationStore>>,
+    /// Running D-Bus service; `None` when disabled by config or
+    /// the bus name could not be claimed (shell runs on regardless).
+    notification_service: Option<NotificationService>,
+    /// Last store version the surface was synced to.
+    notification_version: u64,
+    /// Last size requested from the compositor for the stack.
+    notification_size: (u32, u32),
+    /// Snapshot the surface currently shows (for draw + hit-test
+    /// without holding the store lock).
+    notification_visible: Vec<Notification>,
+    notification_queued: usize,
+    /// Throttles remaining-time bar redraws to the poll cadence.
+    notification_last_draw: Instant,
     /// System font for the launcher; `None` = bitmap fallback.
     font: Option<fontdue::Font>,
     /// Terminal command from the config, for `Terminal=true` apps.
@@ -1188,6 +1520,7 @@ struct Shell {
     pointer_pos: (f64, f64),
     pointer_on_launcher: bool,
     pointer_on_overview: bool,
+    pointer_on_notifications: bool,
     /// Key currently held for auto-repeat, and when it next repeats.
     repeat: Option<(u32, Instant)>,
     /// Set by input handlers; acted on in the main loop (launching /
@@ -1214,12 +1547,21 @@ impl Shell {
             launcher_state: None,
             overview: None,
             overview_state: None,
+            notifications: None,
+            notification_store: Arc::new(Mutex::new(NotificationStore::new())),
+            notification_service: None,
+            notification_version: 0,
+            notification_size: (0, 0),
+            notification_visible: Vec::new(),
+            notification_queued: 0,
+            notification_last_draw: Instant::now(),
             font: None,
             terminal,
             modifiers: 0,
             pointer_pos: (0.0, 0.0),
             pointer_on_launcher: false,
             pointer_on_overview: false,
+            pointer_on_notifications: false,
             repeat: None,
             pending_launch: false,
             pending_close_launcher: false,
@@ -1234,6 +1576,7 @@ impl Shell {
             WindowKind::Bar => self.bar.as_mut(),
             WindowKind::Launcher => self.launcher.as_mut(),
             WindowKind::Overview => self.overview.as_mut(),
+            WindowKind::Notifications => self.notifications.as_mut(),
         }
     }
 
@@ -1245,6 +1588,12 @@ impl Shell {
 
     fn mark_overview_dirty(&mut self) {
         if let Some(window) = &mut self.overview {
+            window.dirty = true;
+        }
+    }
+
+    fn mark_notifications_dirty(&mut self) {
+        if let Some(window) = &mut self.notifications {
             window.dirty = true;
         }
     }
@@ -1596,11 +1945,16 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                     .overview
                     .as_ref()
                     .is_some_and(|window| window.surface == surface);
+                state.pointer_on_notifications = state
+                    .notifications
+                    .as_ref()
+                    .is_some_and(|window| window.surface == surface);
                 state.pointer_pos = (surface_x, surface_y);
             }
             wl_pointer::Event::Leave { .. } => {
                 state.pointer_on_launcher = false;
                 state.pointer_on_overview = false;
+                state.pointer_on_notifications = false;
             }
             wl_pointer::Event::Motion {
                 surface_x,
@@ -1651,11 +2005,41 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                 const BTN_LEFT: u32 = 0x110;
                 if button != BTN_LEFT
                     || button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
-                    || (!state.pointer_on_launcher && !state.pointer_on_overview)
+                    || (!state.pointer_on_launcher
+                        && !state.pointer_on_overview
+                        && !state.pointer_on_notifications)
                 {
                     return;
                 }
                 let (x, y) = state.pointer_pos;
+                if state.pointer_on_notifications {
+                    // Click dismisses the card under the pointer.
+                    // The stack surface is only as big as the cards,
+                    // so clicks elsewhere still reach whatever is
+                    // underneath (launcher/overview included).
+                    let width = state
+                        .notifications
+                        .as_ref()
+                        .map(|window| window.width)
+                        .unwrap_or(NOTIFICATION_WIDTH);
+                    let layout = notification_layout(
+                        &state.notification_visible,
+                        state.notification_queued,
+                        state.font.as_ref(),
+                        width,
+                    );
+                    if let Some(index) = layout.card_at(y)
+                        && let Some(notification) = state.notification_visible.get(index)
+                    {
+                        let id = notification.id;
+                        state.notification_store.lock().unwrap().close(
+                            id,
+                            close_reason::DISMISSED,
+                            Instant::now(),
+                        );
+                    }
+                    return;
+                }
                 if state.pointer_on_overview {
                     let Some(window) = &state.overview else {
                         return;
@@ -1889,6 +2273,134 @@ fn close_overview(shell: &mut Shell) {
     shell.pointer_on_overview = false;
 }
 
+/// Create the notification stack surface: overlay layer (visible
+/// over fullscreen windows too), anchored top-right below the bar,
+/// keyboard interactivity `none` so it never steals focus from
+/// the launcher/overview or the focused window. Exclusive zone
+/// -1: placement is by margin from the output edge, unaffected by
+/// the bar's exclusive zone (the top margin accounts for the bar).
+fn create_notifications(
+    shell: &Shell,
+    qh: &QueueHandle<Shell>,
+    width: u32,
+    height: u32,
+    top_margin: i32,
+) -> Option<LayerWindow> {
+    let (Some(compositor), Some(layer_shell)) =
+        (shell.compositor.clone(), shell.layer_shell.clone())
+    else {
+        eprintln!("gauge-shell: cannot show notifications (missing globals)");
+        return None;
+    };
+    let surface = compositor.create_surface(qh, ());
+    let layer_surface = layer_shell.get_layer_surface(
+        &surface,
+        None,
+        zwlr_layer_shell_v1::Layer::Overlay,
+        "gauge-notifications".to_string(),
+        qh,
+        WindowKind::Notifications,
+    );
+    layer_surface
+        .set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Right);
+    layer_surface.set_size(width, height);
+    layer_surface.set_exclusive_zone(-1);
+    layer_surface.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::None);
+    // (top, right, bottom, left)
+    layer_surface.set_margin(top_margin, 12, 0, 0);
+    surface.commit();
+    Some(LayerWindow::new(surface, layer_surface, height))
+}
+
+fn close_notifications(shell: &mut Shell) {
+    if let Some(mut window) = shell.notifications.take() {
+        window.destroy();
+    }
+    shell.pointer_on_notifications = false;
+    shell.notification_size = (0, 0);
+}
+
+/// Sync the notification surface with the store: expire cards,
+/// emit `NotificationClosed` signals, create/resize/destroy the
+/// stack surface, and mark it dirty on change. Called every main
+/// loop iteration; the store lock is only held for the snapshot.
+fn sync_notifications(
+    shell: &mut Shell,
+    qh: &QueueHandle<Shell>,
+    bar_height: u32,
+    position: BarPosition,
+) {
+    let now = Instant::now();
+    let (visible, queued, version, closed) = {
+        let mut store = shell.notification_store.lock().unwrap();
+        store.expire(now);
+        (
+            store.visible().to_vec(),
+            store.queued_len(),
+            store.version(),
+            store.take_pending_closed(),
+        )
+    };
+    if let Some(service) = &shell.notification_service {
+        service.emit_closed(&closed);
+    }
+
+    if version == shell.notification_version {
+        // No change; still redraw periodically so the
+        // remaining-time bars move.
+        if shell.notifications.is_some()
+            && visible.iter().any(|n| n.deadline.is_some())
+            && shell.notification_last_draw.elapsed() >= Duration::from_millis(200)
+        {
+            shell.notification_last_draw = now;
+            shell.mark_notifications_dirty();
+        }
+        return;
+    }
+    shell.notification_version = version;
+    shell.notification_visible = visible;
+    shell.notification_queued = queued;
+
+    if shell.notification_visible.is_empty() {
+        close_notifications(shell);
+        return;
+    }
+
+    // Clamp the stack width to the output (the bar spans it).
+    let output_width = shell.bar.as_ref().map(|bar| bar.width).unwrap_or(0);
+    let width = if output_width > 0 {
+        NOTIFICATION_WIDTH.min(output_width.saturating_sub(24).max(200))
+    } else {
+        NOTIFICATION_WIDTH
+    };
+    let layout = notification_layout(
+        &shell.notification_visible,
+        shell.notification_queued,
+        shell.font.as_ref(),
+        width,
+    );
+    let size = (width, layout.total_height.max(1));
+
+    match &mut shell.notifications {
+        None => {
+            let top_margin = match position {
+                BarPosition::Top => bar_height as i32 + 10,
+                BarPosition::Bottom => 10,
+            };
+            shell.notifications = create_notifications(shell, qh, size.0, size.1, top_margin);
+            shell.notification_size = size;
+        }
+        Some(window) => {
+            if shell.notification_size != size {
+                window.layer_surface.set_size(size.0, size.1);
+                window.surface.commit();
+                shell.notification_size = size;
+            }
+            window.dirty = true;
+        }
+    }
+}
+
 /// Entry point for `gauge-comp shell`.
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load();
@@ -1903,6 +2415,24 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     display.get_registry(&qh, ());
 
     let mut shell = Shell::new(config.terminal.clone());
+    // 車内放送: claim org.freedesktop.Notifications unless disabled.
+    // Failure (no session bus, another daemon already owns the
+    // name) is logged and the shell runs on without notifications.
+    if config.notifications {
+        match start_service(shell.notification_store.clone()) {
+            Ok(service) => {
+                eprintln!("gauge-shell: 車内放送 (org.freedesktop.Notifications) ready");
+                shell.notification_service = Some(service);
+            }
+            Err(err) => {
+                eprintln!(
+                    "gauge-shell: notifications unavailable ({err});                      continuing without 車内放送                      (set notifications = false to silence this)"
+                );
+            }
+        }
+    } else {
+        eprintln!("gauge-shell: notifications disabled by config");
+    }
     shell.font = load_font();
     if shell.font.is_none() {
         eprintln!(
@@ -1982,6 +2512,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if shell.overview.as_ref().is_some_and(|window| window.closed) {
             close_overview(&mut shell);
         }
+        if shell
+            .notifications
+            .as_ref()
+            .is_some_and(|window| window.closed)
+        {
+            // Compositor closed the stack; forget it and do not
+            // recreate until the store next changes (expiry of a
+            // remaining card counts), so we never fight the
+            // compositor in a create/close loop.
+            close_notifications(&mut shell);
+            shell.notification_version = shell.notification_store.lock().unwrap().version();
+        }
+        sync_notifications(&mut shell, &qh, bar_height, position);
         connection.flush()?;
 
         // Launcher actions requested by input handlers.
@@ -2149,6 +2692,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &current_clock,
             );
             window.present(WindowKind::Overview, &shm, &qh, &pixels);
+        }
+        if let Some(window) = &mut shell.notifications
+            && window.dirty
+            && !window.frame_pending
+            && !shell.notification_visible.is_empty()
+        {
+            let pixels = draw_notifications(
+                window.width,
+                window.height,
+                &shell.notification_visible,
+                shell.notification_queued,
+                shell.font.as_ref(),
+                Instant::now(),
+            );
+            window.present(WindowKind::Notifications, &shm, &qh, &pixels);
         }
         connection.flush()?;
 
@@ -2462,6 +3020,141 @@ mod tests {
                 let a = (pixel >> 24) & 0xFF;
                 for shift in [16, 8, 0] {
                     ppm.push((((pixel >> shift) & 0xFF) * a / 255) as u8);
+                }
+            }
+            std::fs::write(&path, ppm).unwrap();
+        }
+    }
+
+    #[test]
+    fn wrap_text_wraps_caps_and_keeps_newlines() {
+        // Bitmap fallback: 15px -> scale 2 -> 12px per char cell.
+        let lines = wrap_text(None, "ABCDEFGHIJ", 15.0, 60, 4);
+        assert_eq!(lines, vec!["ABCDE", "FGHIJ"]);
+        // Explicit newlines are kept.
+        let lines = wrap_text(None, "AB\nCD", 15.0, 600, 4);
+        assert_eq!(lines, vec!["AB", "CD"]);
+        // Over the line cap: truncated with an ellipsis.
+        let lines = wrap_text(None, "ABCDEFGHIJKLMNOP", 15.0, 60, 2);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[1].ends_with('…'), "last line: {:?}", lines[1]);
+        // Empty text is one empty line (summary may be empty).
+        assert_eq!(wrap_text(None, "", 15.0, 60, 2), vec![""]);
+    }
+
+    fn dummy_notifications(now: Instant) -> Vec<Notification> {
+        vec![
+            Notification {
+                id: 1,
+                app_name: "notify-send".to_string(),
+                summary: "まもなく発車します".to_string(),
+                body: "3番線から特急「がうじ」号が発車します。駆け込み乗車はおやめください。"
+                    .to_string(),
+                urgency: Urgency::Normal,
+                timeout: Some(Duration::from_secs(5)),
+                deadline: Some(now + Duration::from_secs(3)),
+            },
+            Notification {
+                id: 2,
+                app_name: "gauge-system".to_string(),
+                summary: "緊急停止".to_string(),
+                body: "安全確認のため運転を見合わせています。".to_string(),
+                urgency: Urgency::Critical,
+                timeout: None,
+                deadline: None,
+            },
+            Notification {
+                id: 3,
+                app_name: "mail".to_string(),
+                summary: "新着メール 1件".to_string(),
+                body: String::new(),
+                urgency: Urgency::Low,
+                timeout: Some(Duration::from_secs(5)),
+                deadline: Some(now + Duration::from_secs(5)),
+            },
+        ]
+    }
+
+    #[test]
+    fn notifications_layout_and_draw() {
+        let now = Instant::now();
+        let notifications = dummy_notifications(now);
+        let layout = notification_layout(&notifications, 2, None, NOTIFICATION_WIDTH);
+        assert_eq!(layout.cards.len(), 3);
+        // Cards stack with gaps; total includes the queued strip.
+        assert_eq!(layout.cards[0].0, 0);
+        assert_eq!(layout.cards[1].0, layout.cards[0].1 + NOTIF_CARD_GAP);
+        let last_end = layout.cards[2].0 + layout.cards[2].1;
+        assert_eq!(
+            layout.total_height,
+            last_end + NOTIF_CARD_GAP + NOTIF_QUEUED_HEIGHT
+        );
+        // Hit-testing: inside first card, in the gap, in second.
+        assert_eq!(layout.card_at(5.0), Some(0));
+        assert_eq!(layout.card_at(layout.cards[0].1 as f64 + 2.0), None);
+        assert_eq!(layout.card_at(layout.cards[1].0 as f64 + 5.0), Some(1));
+        assert_eq!(layout.card_at(-1.0), None);
+
+        // Bitmap fallback path (no system font).
+        let pixels = draw_notifications(
+            NOTIFICATION_WIDTH,
+            layout.total_height,
+            &notifications,
+            2,
+            None,
+            now,
+        );
+        let at = |x: u32, y: u32| pixels[(y * NOTIFICATION_WIDTH + x) as usize];
+        // Borders carry the urgency colour.
+        assert_eq!(at(0, 0), COLOR_LED);
+        assert_eq!(at(0, layout.cards[1].0), COLOR_ALERT);
+        assert_eq!(at(0, layout.cards[2].0), COLOR_DIM);
+        // The gap between cards is transparent (clicks pass through).
+        assert_eq!(at(100, layout.cards[0].1 + 2), 0x0000_0000);
+        // Queued strip is drawn.
+        assert_eq!(at(0, layout.total_height - NOTIF_QUEUED_HEIGHT), COLOR_DIM);
+
+        // Optional visual check:
+        // GAUGE_RENDER_DUMP_NOTIFICATIONS=/tmp/notifications.ppm
+        // cargo test notifications_layout_and_draw -- --nocapture
+        // Composes a 1280x720 scene: bar on top, card stack at the
+        // top-right below it, as the shell would place it.
+        if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP_NOTIFICATIONS") {
+            let font = load_font();
+            let (scene_w, scene_h) = (1280u32, 720u32);
+            let mut scene = vec![0xFF2A_3138u32; (scene_w * scene_h) as usize];
+            // A dummy window behind the cards.
+            for y in 120..620 {
+                for x in 80..980 {
+                    scene[(y * scene_w + x) as usize] = 0xFF14_181D;
+                }
+            }
+            let bar_state = state(0, &[true, false, true], LayoutMode::Floating);
+            let bar = draw_bar(scene_w, 32, &bar_state, "18:52");
+            scene[..(scene_w * 32) as usize].copy_from_slice(&bar);
+            let stack_layout =
+                notification_layout(&notifications, 2, font.as_ref(), NOTIFICATION_WIDTH);
+            let stack = draw_notifications(
+                NOTIFICATION_WIDTH,
+                stack_layout.total_height,
+                &notifications,
+                2,
+                font.as_ref(),
+                now,
+            );
+            let (origin_x, origin_y) = (scene_w - 12 - NOTIFICATION_WIDTH, 32 + 10);
+            for y in 0..stack_layout.total_height {
+                for x in 0..NOTIFICATION_WIDTH {
+                    let pixel = stack[(y * NOTIFICATION_WIDTH + x) as usize];
+                    if pixel >> 24 != 0 {
+                        scene[((origin_y + y) * scene_w + origin_x + x) as usize] = pixel;
+                    }
+                }
+            }
+            let mut ppm = format!("P6\n{scene_w} {scene_h}\n255\n").into_bytes();
+            for pixel in &scene {
+                for shift in [16, 8, 0] {
+                    ppm.push(((pixel >> shift) & 0xFF) as u8);
                 }
             }
             std::fs::write(&path, ppm).unwrap();

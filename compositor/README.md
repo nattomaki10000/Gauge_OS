@@ -27,7 +27,9 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 ランチャー（発車）を実装し、VM で実地確認済み。続いて
 スクリーンショット（組み込み撮影＋wlr-screencopy）を実装した
 （VM 実地確認はこれから）。さらにオーバービュー（編成表）を
-先行実装した（こちらも VM 実地確認はこれから）。
+先行実装した（こちらも VM 実地確認はこれから）。さらに通知
+（車内放送）をローカルで先行実装した（未push、VM 実地確認は
+これから）。
 
 できること:
 
@@ -209,6 +211,31 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     state.json の `overview_toggle` カウンタで伝える。
     設定 `overview_key = false` で無効化できる
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12
+- **通知（車内放送）**: シェルが `org.freedesktop.Notifications`
+  D-Bus サービス（`Notify` / `CloseNotification` /
+  `GetCapabilities` / `GetServerInformation` /
+  `NotificationClosed` シグナル）を受け、画面右上（バーの下）に
+  黒地・LED橙のカードを最大4件スタック表示する。5件目以降は
+  キューで待ち「ほか N件 待機中」を出し、空きが出たら繰り上がる
+  （表示時間のカウントは表示開始から）。urgency で色分け
+  （low は暗め、critical は赤枠＋「緊急」）、`expire_timeout` は
+  -1 でデフォルト5秒・0 で常時表示・正の値はそのミリ秒、
+  下端のバーで残り時間を表示する。クリックで閉じる。
+  `replaces_id` は同じ位置で書き換え（未知の ID は新規扱い）。
+  本文の HTML タグは除去して表示する（`body-markup` は広告しない。
+  アクション・アイコンは受け取って無視し、`actions` も広告しない）
+  - カードは overlay レイヤーで特急（全画面）の上にも出るが、
+    keyboard interactivity は none なので、ランチャー／編成表や
+    フォーカス中ウィンドウの操作を奪わない。サーフェスは
+    カードの大きさちょうどなので、カード外のクリックは下へ届く
+  - D-Bus は zbus（純 Rust、blocking API）で、CI の apt 依存追加は
+    なし。名前取得は `DoNotQueue` のみで明示的に行い、他デーモンが
+    既に `org.freedesktop.Notifications` を持つ場合や
+    セッションバスに届かない場合は警告ログのみでシェルは継続する
+    （名前を奪わない）。設定 `notifications = false` で無効化できる。
+    外部シェル（`shell_command`）に差し替えた場合は車内放送も
+    そのシェルの担当になる
+  - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §13
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -225,15 +252,15 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `overview_key`（Super+O オーバービュー、デフォルト有効）、
   `screenshot_key`（PrintScreen / Super+Shift+S、デフォルト有効）、
   `screenshot_dir`（保存先、デフォルト `~/Pictures`）、
-  `xresources`（xrdb 自動実行、デフォルト有効）を読む。
+  `xresources`（xrdb 自動実行、デフォルト有効）、
+  `notifications`（車内放送 D-Bus サービス、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、
-セッションファイル／greetd 統合、通知（車内放送）・
-ロック（入庫）等のシェル拡充。
+セッションファイル／greetd 統合、ロック（入庫）等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -422,7 +449,11 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
     `~/Pictures/gauge-*.png` が保存され、上下反転や色化けなく
     バーとウィンドウが写ること。`grim` でも撮れること（手順は
     [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §11）
-13. オーバービュー（編成表）: ウィンドウを複数番線に散らして
+13. 通知（車内放送）: `notify-send` で右上にカードが出て約5秒で
+    消えること、`-u critical -t 0` は赤枠で常時表示されクリックで
+    閉じること、ランチャー表示中でも操作を奪わないこと
+    （手順は VM-CHECKLIST.md §13）
+14. オーバービュー（編成表）: ウィンドウを複数番線に散らして
     `Super+O` で全番線・全ウィンドウの一覧が出ること。上下/左右/Tab
     で選んで Enter すると、その番線へ転線してそのウィンドウに
     フォーカスすること。空の番線も表示されること（手順は
@@ -446,6 +477,7 @@ overview_key = true
 screenshot_key = true
 # screenshot_dir = "~/Pictures"      # 保存先を変える場合
 xresources = true
+notifications = true
 ```
 
 ## 確認済み／未確認
@@ -473,7 +505,7 @@ xresources = true
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
   `cargo fmt --check` / `cargo check` /
   `cargo clippy --all-targets -- -D warnings` /
-  `cargo test`（70件: 番線数クランプ、レイアウト循環、キー割当、
+  `cargo test`（84件: 番線数クランプ、レイアウト循環、キー割当、
   タイル分割、状態ファイルの読み書き、バー描画レイアウト、
   日本語入力・XWayland・ランチャー・オーバービュー・
   スクリーンショットの設定パース、
@@ -481,6 +513,8 @@ xresources = true
   ランチャー描画レイアウト、スクリーンショットの行反転・範囲
   クランプ・BGRA 変換・保存先解決・PNG 書き出し、
   編成表の行構築・選択移動・番線ジャンプ・ライブ更新、
+  車内放送のキュー・置換・期限・タグ除去・設定パース・
+  カード描画レイアウト、
   タイトル（引用符・改行・日本語）の JSON エスケープ往復、
   command.json の直列化・seq 単調増加等）/
   `cargo build --release` すべて成功（警告なし）
@@ -492,6 +526,18 @@ xresources = true
   発車標パネル・検索欄・選択行強調・日本語アプリ名（Noto Sans CJK）
   の表示を目視確認済み（テストの `GAUGE_RENDER_DUMP` 環境変数で
   PPM を書き出せる）
+- 通知（車内放送）の D-Bus サービス: 開発VMで私設セッションバス
+  （`dbus-run-session`）に対して ignored テストを実行し、
+  Notify（urgency ヒント・タグ除去）/ GetCapabilities /
+  GetServerInformation / CloseNotification /
+  NotificationClosed シグナル受信、名前が既に取られている場合に
+  失敗して奪わないことを確認済み
+  （`cargo test dbus_service_round_trip -- --ignored`）
+- 通知（車内放送）の描画: 開発VMで `draw_notifications` の出力を
+  画像化し、通常／緊急（常時）／low のカード、残り時間バー、
+  「ほか N件 待機中」、バー下・右上の配置を目視確認済み
+  （テストの `GAUGE_RENDER_DUMP_NOTIFICATIONS` 環境変数で
+  PPM を書き出せる）
 - オーバービュー（編成表）の描画: 開発VMで `draw_overview` の出力を
   画像化し、番線見出し（現在マーカー付き）・号車行・選択行強調・
   フォーカス中表示・空車行・日本語タイトルの表示を目視確認済み
@@ -499,6 +545,11 @@ xresources = true
 
 未確認（VM実地確認が必要）:
 
+- **通知（車内放送）の実表示・操作**: `notify-send` で右上に
+  カードが出ること、期限・クリック・置換・キュー、ランチャー／
+  編成表表示中に操作を奪わないこと、特急の上に出ること、
+  セッションバス名の取得（手順は VM-CHECKLIST.md §13）。
+  ローカル実装のみで未push。両バックエンドとも未確認
 - **オーバービュー（編成表）の実表示・操作**: Super+O で一覧が
   出ること、タイトル/app_id/フォーカス表示、上下/左右/Tab・
   クリック選択、Enter で転線＋フォーカス（特急モード含む）、
@@ -519,7 +570,7 @@ xresources = true
 
 1. VMでスクリーンショットを確認する（VM-CHECKLIST.md §11）。
    あわせてオーバービュー（編成表）も確認する（§12）
-2. Phase 2 の続き: 通知（車内放送）、ロック（入庫）、
+2. Phase 2 の続き: ロック（入庫）、
    画面共有（portal）、音量・輝度・ネットワーク、自動起動、
    greetd ログインセッション
 3. linux-dmabuf、複数出力・ホットプラグ、設定の本実装

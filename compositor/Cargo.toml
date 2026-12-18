@@ -30,6 +30,10 @@ libc = "0.2"
 # at runtime (IPAexGothic / Noto CJK / DejaVu) and falls back to the
 # built-in bitmap font when none is found.
 fontdue = "0.9"
+# Notifications （車内放送）: org.freedesktop.Notifications D-Bus
+# service in the shell. zbus is pure Rust (async-io based; we use
+# its blocking API), so CI needs no libdbus or other system libs.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dependencies.smithay]
 # Pinned to an exact git revision (see README "Pinned versions").

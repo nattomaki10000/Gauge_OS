@@ -538,6 +538,60 @@ TTYから直接起動し（§7と同じ）、ウィンドウを複数番線に�
   記録する（xdg-shell の title/app_id か X11 の WM_NAME/WM_CLASS を
   読んでいる）
 
+## 13. 通知（車内放送、Phase 2）
+
+シェルが `org.freedesktop.Notifications`（D-Bus）を受け、画面右上に
+「車内放送」カードを積んで表示する。クリックで閉じ、キーボード
+フォーカスは奪わない。確認用に `notify-send`（`libnotify-bin`）だけ
+追加する（無ければ gdbus でも可）。
+
+```sh
+sudo apt install -y --no-install-recommends libnotify-bin
+```
+
+前提: 新しいアーティファクトで TTY から直接起動（§7と同じ）。
+起動ログに `車内放送 (org.freedesktop.Notifications) ready` が出ること。
+出ずに `notifications unavailable` なら、その行をそのまま記録する
+（他デーモンが名前を持っている／セッションバスに届いていない等。
+その場合もバー等は通常通り動くはず）。
+
+確認（foot の中で実行）:
+
+- [ ] `notify-send 'まもなく発車します' '3番線から特急が発車します'` で
+      右上（バーの下）に黒地・LED橙のカードが出て、約5秒で消える。
+      下端のバーが残り時間で縮む
+- [ ] `notify-send -u critical -t 0 '緊急停止' '運転を見合わせています'`
+      で赤枠・「緊急 ・常時」表示になり、消えない。カードを
+      クリックすると閉じる
+- [ ] `notify-send -u low '新着メール 1件'` は暗めの枠で出る
+- [ ] 連続で6件送ると最大4件まで表示され、「ほか 2件 待機中」が出て、
+      上が消えるたびに次が繰り上がる
+      （`for i in 1 2 3 4 5 6; do notify-send "放送 $i"; done`）
+- [ ] 置換: `id=$(notify-send -p -t 0 '進捗 10%')` のあと
+      `notify-send -r "$id" -t 0 '進捗 90%'` で同じ位置のカードが
+      書き換わる（増えない）
+- [ ] `notify-send '件名' '<b>太字</b>と &amp; 記号'` でタグが
+      そのまま表示されず「太字と & 記号」になる
+- [ ] ランチャー（Super+D）や編成表（Super+O）を開いた状態で
+      通知が来ても、文字入力・選択・Enter がそのまま効く
+      （通知が操作を奪わない）。カード外のクリックも効く
+- [ ] 特急（全画面）の番線でもカードが手前に出る
+- [ ] 設定 `notifications = false`（`~/.config/gauge/config.toml`）で
+      再起動すると `notifications disabled by config` と出て、
+      `notify-send` してもカードが出ない（エラーになるか
+      他デーモンへ行く）
+
+うまくいかない場合:
+
+- `notify-send` がエラー／何も出ない: 起動ログの `車内放送` の行と、
+  foot で `echo $DBUS_SESSION_BUS_ADDRESS` を記録する。空なら
+  `export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus`
+  してから `notify-send` を再試行し、結果を記録する
+- カードが出るが日本語が□になる: §8 の日本語フォントを確認する
+  （ランチャーと同じフォント探索）
+- カードがバーの上に重なる／位置がずれる: バー位置設定
+  （`bar_position`）とあわせて画面の写真を記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -556,6 +610,7 @@ TTYから直接起動し（§7と同じ）、ウィンドウを複数番線に�
 | Super+Dでランチャーが開かない | 発車標バー（シェル）が出ているか、設定 `launcher_key`、起動ログの `launcher toggle` / `shell exited` を確認する（§10） |
 | footの英字が全角になる | `monospace` の解決先が日本語フォントになっている。`fc-match monospace` で確認し、`guest-font-setup.sh` をゲストで実行する（fontconfigの等幅指定＋foot.iniで主フォントをDejaVu Sans Monoに固定。2026-12-17に実際に発生。`fonts.conf` のXML宣言が壊れていると設定全体が無視される） |
 | xtermで日本語が豆腐（□）になる | 入力はできていて表示フォントに日本語グリフが無い状態。`.Xresources` に `faceName` と `faceNameDoublesize: IPAexGothic` の両方を指定する（`guest-font-setup.sh` に含む）。読み込みは gauge-comp 起動時の xrdb 自動実行（§11）で行われるので、`x11-xserver-utils` が入っているかも確認する |
+| 通知（車内放送）が出ない | §13。起動ログの `車内放送` / `notifications unavailable` の行と、`echo $DBUS_SESSION_BUS_ADDRESS` を記録する |
 | スクリーンショットが撮れない／画像が反転する | §11。ログの `screenshot requested` / `screenshot failed` と、反転した画像自体を記録する。PrintScreen はホストに取られることがあるので Super+Shift+S でも試す |
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
