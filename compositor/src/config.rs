@@ -22,6 +22,7 @@
 //! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
 //! xwayland = true            # XWayland（X11アプリ互換）の自動起動
 //! launcher_key = true        # Super+D でランチャー（発車）を開閉
+//! overview_key = true        # Super+O でオーバービュー（編成表）を開閉
 //! screenshot_key = true      # PrintScreen / Super+Shift+S で撮影
 //! screenshot_dir = "~/Pictures"  # 撮影PNGの保存先（未指定は ~/Pictures）
 //! xresources = true          # XWayland起動後に xrdb -merge ~/.Xresources
@@ -180,6 +181,10 @@ pub struct Config {
     /// lives in the shell process; the compositor only forwards the
     /// toggle through the state file (see `crate::state_file`).
     pub launcher_key: bool,
+    /// Whether Super+O toggles the overview （編成表）. Like the
+    /// launcher, the UI lives in the shell process; the compositor
+    /// only forwards the toggle through the state file.
+    pub overview_key: bool,
     /// Whether PrintScreen / Super+Shift+S take a screenshot
     /// (full output, PNG). See `crate::screenshot`.
     pub screenshot_key: bool,
@@ -225,6 +230,7 @@ impl Default for Config {
             input_method_command: DEFAULT_INPUT_METHOD_COMMAND.to_string(),
             xwayland: true,
             launcher_key: true,
+            overview_key: true,
             screenshot_key: true,
             screenshot_dir: None,
             xresources: true,
@@ -321,6 +327,11 @@ impl Config {
                     "false" => self.launcher_key = false,
                     _ => {}
                 },
+                "overview_key" => match value {
+                    "true" => self.overview_key = true,
+                    "false" => self.overview_key = false,
+                    _ => {}
+                },
                 "screenshot_key" => match value {
                     "true" => self.screenshot_key = true,
                     "false" => self.screenshot_key = false,
@@ -368,6 +379,7 @@ mod tests {
         assert_eq!(config.input_method_command, DEFAULT_INPUT_METHOD_COMMAND);
         assert!(config.xwayland);
         assert!(config.launcher_key);
+        assert!(config.overview_key);
         assert!(config.screenshot_key);
         assert!(config.screenshot_dir.is_none());
         assert!(config.xresources);
@@ -395,6 +407,19 @@ mod tests {
         config.parse("launcher_key = yes\n");
         assert!(!config.launcher_key);
         config.parse("launcher_key = true\n");
+        assert!(config.launcher_key);
+    }
+
+    #[test]
+    fn parses_overview_key() {
+        let mut config = Config::default();
+        config.parse("overview_key = false\n");
+        assert!(!config.overview_key);
+        // Invalid values must not clobber the previous one.
+        config.parse("overview_key = yes\n");
+        assert!(!config.overview_key);
+        config.parse("overview_key = true\n");
+        assert!(config.overview_key);
         assert!(config.launcher_key);
     }
 

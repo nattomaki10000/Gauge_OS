@@ -161,6 +161,16 @@ impl XdgShellHandler for Compositor {
         }
     }
 
+    fn title_changed(&mut self, _surface: ToplevelSurface) {
+        // 編成表 (overview) shows titles; publish immediately
+        // instead of waiting for the next frame's refresh.
+        self.publish_state();
+    }
+
+    fn app_id_changed(&mut self, _surface: ToplevelSurface) {
+        self.publish_state();
+    }
+
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
         let wl_surface = surface.wl_surface();
         let Some(index) = self.workspace_index_of(wl_surface) else {

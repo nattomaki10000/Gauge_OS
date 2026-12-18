@@ -38,7 +38,7 @@ use smithay::{
     },
     xwayland::{
         X11Surface, X11Wm, XwmHandler,
-        xwm::{Reorder, ResizeEdge as X11ResizeEdge, XwmId},
+        xwm::{Reorder, ResizeEdge as X11ResizeEdge, WmWindowProperty, XwmId},
     },
 };
 
@@ -194,6 +194,12 @@ impl XwmHandler for Compositor {
                 .space
                 .map_element(elem, geometry.loc, false);
         }
+    }
+
+    fn property_notify(&mut self, _xwm: XwmId, _window: X11Surface, _property: WmWindowProperty) {
+        // Title/class may have changed; the 編成表 (overview) shows
+        // them. publish_state only writes when something changed.
+        self.publish_state();
     }
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {

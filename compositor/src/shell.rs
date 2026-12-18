@@ -1,4 +1,5 @@
-//! The Gauge OS shell: 発車標 (departure-board) bar and launcher （発車）.
+//! The Gauge OS shell: 発車標 (departure-board) bar, launcher （発車）
+//! and overview （編成表）.
 //!
 //! Runs as a separate process (`gauge-comp shell`, spawned by the
 //! compositor) so a shell crash never takes windows down. It is a
@@ -14,6 +15,13 @@
 //!   `.desktop` files (see `crate::launcher`). Enter launches, Esc
 //!   closes. Search input is ASCII for now; IME search is future
 //!   work.
+//! - the overview （編成表）: a full-output overlay opened with
+//!   Super+O, exclusive keyboard focus, listing every 番線 and its
+//!   windows （号車） from the state file (empty 番線 included).
+//!   Up/down/Tab select, left/right jump between 番線， Enter
+//!   転線s to the chosen window's 番線 and focuses it (via
+//!   `command.json`, see `crate::state_file`), Esc closes. The
+//!   launcher and the overview are never open at the same time.
 //!
 //! Black background, LED orange foreground. The bar is drawn with a
 //! built-in bitmap font; the launcher uses a system font (IPAexGothic
@@ -22,8 +30,10 @@
 //!
 //! State comes from the compositor via
 //! `$XDG_RUNTIME_DIR/gauge/state.json` (see `crate::state_file`),
-//! polled a few times a second; Super+D arrives as a counter in that
-//! file. This is a stopgap until a real shell protocol exists.
+//! polled a few times a second; Super+D / Super+O arrive as counters
+//! in that file, and overview choices go back through
+//! `command.json` next to it. This is a stopgap until a real shell
+//! protocol exists.
 
 use std::{
     io::Write,
@@ -44,7 +54,11 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 use crate::{
     config::{BarPosition, Config, LayoutMode},
     launcher::LauncherState,
-    state_file::{ShellState, read_state, state_file_path},
+    overview::{OverviewRow, OverviewState, layout_label},
+    state_file::{
+        ShellCommand, ShellState, command_file_path, next_command_seq, read_state, state_file_path,
+        write_command,
+    },
 };
 
 // ---------------------------------------------------------------------
@@ -740,6 +754,251 @@ pub fn draw_launcher(
 }
 
 // ---------------------------------------------------------------------
+// Overview （編成表） drawing
+// ---------------------------------------------------------------------
+
+const OVERVIEW_ROW_HEIGHT: u32 = 34;
+const OVERVIEW_HEADER_HEIGHT: u32 = 46;
+const OVERVIEW_FOOTER_HEIGHT: u32 = 30;
+const OVERVIEW_PADDING: u32 = 20;
+/// Rows shown at once at most (the list scrolls beyond this).
+pub const OVERVIEW_MAX_ROWS: usize = 20;
+
+/// Geometry of the overview panel, shared by drawing and click
+/// hit-testing. `row_count` is the total number of rows (headers +
+/// windows + empty rows); the panel shrinks when there are few.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OverviewLayout {
+    pub panel_x: u32,
+    pub panel_y: u32,
+    pub panel_width: u32,
+    pub panel_height: u32,
+    pub rows_y: u32,
+    pub rows_visible: usize,
+}
+
+pub fn overview_layout(width: u32, height: u32, row_count: usize) -> OverviewLayout {
+    let panel_width = 760.min(width.saturating_sub(32)).max(200.min(width));
+    let fixed = OVERVIEW_HEADER_HEIGHT + OVERVIEW_FOOTER_HEIGHT + OVERVIEW_PADDING;
+    let max_rows = ((height.saturating_sub(fixed + 32)) / OVERVIEW_ROW_HEIGHT)
+        .clamp(1, OVERVIEW_MAX_ROWS as u32) as usize;
+    let rows_visible = row_count.clamp(1, max_rows);
+    let panel_height = fixed + rows_visible as u32 * OVERVIEW_ROW_HEIGHT;
+    let panel_y = height.saturating_sub(panel_height) / 3;
+    OverviewLayout {
+        panel_x: width.saturating_sub(panel_width) / 2,
+        panel_y,
+        panel_width,
+        panel_height,
+        rows_y: panel_y + OVERVIEW_HEADER_HEIGHT,
+        rows_visible,
+    }
+}
+
+impl OverviewLayout {
+    /// Row position (within the visible window) at `y`, if any.
+    pub fn row_at(&self, x: f64, y: f64) -> Option<usize> {
+        if x < self.panel_x as f64 || x >= (self.panel_x + self.panel_width) as f64 {
+            return None;
+        }
+        if y < self.rows_y as f64 {
+            return None;
+        }
+        let row = ((y - self.rows_y as f64) / OVERVIEW_ROW_HEIGHT as f64) as usize;
+        (row < self.rows_visible).then_some(row)
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.panel_x as f64
+            && x < (self.panel_x + self.panel_width) as f64
+            && y >= self.panel_y as f64
+            && y < (self.panel_y + self.panel_height) as f64
+    }
+}
+
+/// Render the overview overlay into an ARGB8888 pixel buffer.
+/// The area outside the panel is translucent black.
+pub fn draw_overview(
+    width: u32,
+    height: u32,
+    state: &OverviewState,
+    font: Option<&fontdue::Font>,
+    clock: &str,
+) -> Vec<u32> {
+    let mut canvas = Canvas::with_background(width, height, 0x9900_0000);
+    if width == 0 || height == 0 {
+        return canvas.pixels;
+    }
+    let layout = overview_layout(width, height, state.rows.len());
+    let (px, py, pw, ph) = (
+        layout.panel_x,
+        layout.panel_y,
+        layout.panel_width,
+        layout.panel_height,
+    );
+
+    // Panel: black with an LED-orange border, departure-board style.
+    canvas.fill_rect(px, py, pw, ph, COLOR_BG);
+    canvas.fill_rect(px, py, pw, 2, COLOR_LED);
+    canvas.fill_rect(px, py + ph - 2, pw, 2, COLOR_LED);
+    canvas.fill_rect(px, py, 2, ph, COLOR_LED);
+    canvas.fill_rect(px + pw - 2, py, 2, ph, COLOR_LED);
+
+    let inner_x = px + OVERVIEW_PADDING;
+    let inner_width = pw - OVERVIEW_PADDING * 2;
+
+    // Header: 編成表 + clock.
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + 32,
+        22.0,
+        "編成表 OVERVIEW",
+        COLOR_LED,
+        inner_width,
+    );
+    let clock_width = text_width(font, clock, 20.0);
+    canvas.draw_text_any(
+        font,
+        px + pw - OVERVIEW_PADDING - clock_width,
+        py + 32,
+        20.0,
+        clock,
+        COLOR_LED,
+        clock_width,
+    );
+    canvas.fill_rect(
+        inner_x,
+        py + OVERVIEW_HEADER_HEIGHT - 6,
+        inner_width,
+        1,
+        COLOR_DIM,
+    );
+
+    // Rows: 番線 headers, windows （号車）, empty-番線 rows.
+    let (_start, visible) = state.visible(layout.rows_visible);
+    for (position, (index, row)) in visible.iter().enumerate() {
+        let row_y = layout.rows_y + position as u32 * OVERVIEW_ROW_HEIGHT;
+        let baseline = row_y + 24;
+        let selected = *index == state.selected && row.is_selectable();
+        if selected {
+            canvas.fill_rect(px + 2, row_y, pw - 4, OVERVIEW_ROW_HEIGHT, COLOR_LED);
+        }
+        let main_color = if selected { COLOR_DARK } else { COLOR_LED };
+        let sub_color = if selected { COLOR_DARK } else { COLOR_DIM };
+        match row {
+            OverviewRow::Header {
+                workspace,
+                layout: mode,
+                current,
+                window_count,
+            } => {
+                if !selected {
+                    canvas.fill_rect(px + 2, row_y, pw - 4, OVERVIEW_ROW_HEIGHT, COLOR_DARK);
+                }
+                let label = format!(
+                    "{}番線  {}  {}両",
+                    workspace + 1,
+                    layout_label(*mode),
+                    window_count
+                );
+                let color = if *current { COLOR_LED } else { COLOR_DIM };
+                let label_width =
+                    canvas.draw_text_any(font, inner_x, baseline, 18.0, &label, color, inner_width);
+                if *current {
+                    canvas.draw_text_any(
+                        font,
+                        inner_x + label_width + 16,
+                        baseline,
+                        16.0,
+                        "▶ 現在",
+                        COLOR_LED,
+                        inner_width.saturating_sub(label_width + 16),
+                    );
+                }
+            }
+            OverviewRow::Window {
+                index: car,
+                title,
+                app_id,
+                focused,
+                ..
+            } => {
+                // Right side: focus marker, else app_id.
+                let right = if *focused {
+                    "● フォーカス中".to_string()
+                } else if !app_id.is_empty() && app_id != title {
+                    app_id.clone()
+                } else {
+                    String::new()
+                };
+                let right_max = inner_width / 3;
+                let right_width = if right.is_empty() {
+                    0
+                } else {
+                    text_width(font, &right, 15.0).min(right_max)
+                };
+                let label = format!("{}号車  ", car + 1);
+                let label_width = canvas.draw_text_any(
+                    font,
+                    inner_x + 12,
+                    baseline,
+                    16.0,
+                    &label,
+                    sub_color,
+                    inner_width,
+                );
+                let title_max = inner_width.saturating_sub(12 + label_width + right_width + 16);
+                canvas.draw_text_any(
+                    font,
+                    inner_x + 12 + label_width,
+                    baseline,
+                    18.0,
+                    row.display_title().unwrap_or(""),
+                    main_color,
+                    title_max,
+                );
+                if right_width > 0 {
+                    canvas.draw_text_any(
+                        font,
+                        px + pw - OVERVIEW_PADDING - right_width,
+                        baseline,
+                        15.0,
+                        &right,
+                        sub_color,
+                        right_max,
+                    );
+                }
+            }
+            OverviewRow::Empty { .. } => {
+                canvas.draw_text_any(
+                    font,
+                    inner_x + 12,
+                    baseline,
+                    16.0,
+                    "（空車） Enterでこの番線へ転線",
+                    sub_color,
+                    inner_width.saturating_sub(12),
+                );
+            }
+        }
+    }
+
+    // Footer hints.
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + ph - 10,
+        14.0,
+        "Enter: 転線・フォーカス    Esc: 閉じる    ↑↓/Tab: 選択    ←→: 番線",
+        COLOR_DIM,
+        inner_width,
+    );
+
+    canvas.pixels
+}
+
+// ---------------------------------------------------------------------
 // Wayland client
 // ---------------------------------------------------------------------
 
@@ -748,6 +1007,7 @@ pub fn draw_launcher(
 enum WindowKind {
     Bar,
     Launcher,
+    Overview,
 }
 
 struct BufferSlot {
@@ -844,6 +1104,7 @@ impl LayerWindow {
             let name = match kind {
                 WindowKind::Bar => "bar",
                 WindowKind::Launcher => "launcher",
+                WindowKind::Overview => "overview",
             };
             let path = format!("{dir}/gauge-{name}-{}-{slot_index}.shm", std::process::id());
             match std::fs::OpenOptions::new()
@@ -916,6 +1177,8 @@ struct Shell {
     bar: Option<LayerWindow>,
     launcher: Option<LayerWindow>,
     launcher_state: Option<LauncherState>,
+    overview: Option<LayerWindow>,
+    overview_state: Option<OverviewState>,
     /// System font for the launcher; `None` = bitmap fallback.
     font: Option<fontdue::Font>,
     /// Terminal command from the config, for `Terminal=true` apps.
@@ -924,12 +1187,17 @@ struct Shell {
     modifiers: u32,
     pointer_pos: (f64, f64),
     pointer_on_launcher: bool,
+    pointer_on_overview: bool,
     /// Key currently held for auto-repeat, and when it next repeats.
     repeat: Option<(u32, Instant)>,
     /// Set by input handlers; acted on in the main loop (launching /
     /// closing needs the queue handle).
     pending_launch: bool,
     pending_close_launcher: bool,
+    pending_overview_activate: bool,
+    pending_close_overview: bool,
+    /// Seq of the last command written to command.json.
+    command_seq: u64,
 }
 
 impl Shell {
@@ -944,14 +1212,20 @@ impl Shell {
             bar: None,
             launcher: None,
             launcher_state: None,
+            overview: None,
+            overview_state: None,
             font: None,
             terminal,
             modifiers: 0,
             pointer_pos: (0.0, 0.0),
             pointer_on_launcher: false,
+            pointer_on_overview: false,
             repeat: None,
             pending_launch: false,
             pending_close_launcher: false,
+            pending_overview_activate: false,
+            pending_close_overview: false,
+            command_seq: 0,
         }
     }
 
@@ -959,12 +1233,80 @@ impl Shell {
         match kind {
             WindowKind::Bar => self.bar.as_mut(),
             WindowKind::Launcher => self.launcher.as_mut(),
+            WindowKind::Overview => self.overview.as_mut(),
         }
     }
 
     fn mark_launcher_dirty(&mut self) {
         if let Some(window) = &mut self.launcher {
             window.dirty = true;
+        }
+    }
+
+    fn mark_overview_dirty(&mut self) {
+        if let Some(window) = &mut self.overview {
+            window.dirty = true;
+        }
+    }
+
+    /// Handle one key press while the overview is open.
+    /// Returns true if the key is repeatable (arrows, Tab).
+    fn overview_key(&mut self, keycode: u32) -> bool {
+        let shift = self.modifiers & MOD_SHIFT != 0;
+        let ctrl = self.modifiers & MOD_CTRL != 0;
+        let move_selection = |shell: &mut Self, delta: i32| {
+            if let Some(state) = &mut shell.overview_state {
+                state.move_selection(delta);
+            }
+            shell.mark_overview_dirty();
+        };
+        match keycode {
+            KEY_ESC => {
+                self.pending_close_overview = true;
+                false
+            }
+            KEY_ENTER | KEY_KP_ENTER => {
+                self.pending_overview_activate = true;
+                false
+            }
+            KEY_UP => {
+                move_selection(self, -1);
+                true
+            }
+            KEY_DOWN => {
+                move_selection(self, 1);
+                true
+            }
+            KEY_TAB => {
+                move_selection(self, if shift { -1 } else { 1 });
+                true
+            }
+            KEY_LEFT => {
+                if let Some(state) = &mut self.overview_state {
+                    state.move_workspace(-1);
+                }
+                self.mark_overview_dirty();
+                true
+            }
+            KEY_RIGHT => {
+                if let Some(state) = &mut self.overview_state {
+                    state.move_workspace(1);
+                }
+                self.mark_overview_dirty();
+                true
+            }
+            _ if ctrl => match keycode_to_char(keycode, false) {
+                Some('n') => {
+                    move_selection(self, 1);
+                    true
+                }
+                Some('p') => {
+                    move_selection(self, -1);
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
         }
     }
 
@@ -1056,6 +1398,8 @@ const KEY_TAB: u32 = 15;
 const KEY_ENTER: u32 = 28;
 const KEY_KP_ENTER: u32 = 96;
 const KEY_UP: u32 = 103;
+const KEY_LEFT: u32 = 105;
+const KEY_RIGHT: u32 = 106;
 const KEY_DOWN: u32 = 108;
 
 /// Map an evdev keycode to a character (US layout; letters and digits
@@ -1190,12 +1534,19 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Shell {
                 ..
             } => {
                 use wayland_client::WEnum;
-                if state.launcher.is_none() {
+                if state.launcher.is_none() && state.overview.is_none() {
                     return;
                 }
                 match key_state {
                     WEnum::Value(wl_keyboard::KeyState::Pressed) => {
-                        if state.launcher_key(key) {
+                        // Launcher and overview are never open at
+                        // the same time.
+                        let repeatable = if state.launcher.is_some() {
+                            state.launcher_key(key)
+                        } else {
+                            state.overview_key(key)
+                        };
+                        if repeatable {
                             state.repeat = Some((key, Instant::now() + Duration::from_millis(400)));
                         } else {
                             state.repeat = None;
@@ -1241,10 +1592,15 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                     .launcher
                     .as_ref()
                     .is_some_and(|window| window.surface == surface);
+                state.pointer_on_overview = state
+                    .overview
+                    .as_ref()
+                    .is_some_and(|window| window.surface == surface);
                 state.pointer_pos = (surface_x, surface_y);
             }
             wl_pointer::Event::Leave { .. } => {
                 state.pointer_on_launcher = false;
+                state.pointer_on_overview = false;
             }
             wl_pointer::Event::Motion {
                 surface_x,
@@ -1252,7 +1608,23 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                 ..
             } => {
                 state.pointer_pos = (surface_x, surface_y);
-                // Hover selects the row under the pointer.
+                // Hover selects the row under the pointer (overview).
+                if state.pointer_on_overview
+                    && let Some(window) = &state.overview
+                    && let Some(overview_state) = &mut state.overview_state
+                {
+                    let layout =
+                        overview_layout(window.width, window.height, overview_state.rows.len());
+                    if let Some(row) = layout.row_at(surface_x, surface_y) {
+                        let (start, _) = overview_state.visible(layout.rows_visible);
+                        let index = start + row;
+                        if index != overview_state.selected {
+                            overview_state.select(index);
+                            state.mark_overview_dirty();
+                        }
+                    }
+                }
+                // Hover selects the row under the pointer (launcher).
                 if state.pointer_on_launcher
                     && let Some(window) = &state.launcher
                     && let Some(launcher_state) = &mut state.launcher_state
@@ -1279,11 +1651,38 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                 const BTN_LEFT: u32 = 0x110;
                 if button != BTN_LEFT
                     || button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
-                    || !state.pointer_on_launcher
+                    || (!state.pointer_on_launcher && !state.pointer_on_overview)
                 {
                     return;
                 }
                 let (x, y) = state.pointer_pos;
+                if state.pointer_on_overview {
+                    let Some(window) = &state.overview else {
+                        return;
+                    };
+                    let Some(overview_state) = &mut state.overview_state else {
+                        return;
+                    };
+                    let layout =
+                        overview_layout(window.width, window.height, overview_state.rows.len());
+                    if !layout.contains(x, y) {
+                        state.pending_close_overview = true;
+                        return;
+                    }
+                    if let Some(row) = layout.row_at(x, y) {
+                        let (start, _) = overview_state.visible(layout.rows_visible);
+                        let index = start + row;
+                        if overview_state
+                            .rows
+                            .get(index)
+                            .is_some_and(|row| row.is_selectable())
+                        {
+                            overview_state.select(index);
+                            state.pending_overview_activate = true;
+                        }
+                    }
+                    return;
+                }
                 let Some(window) = &state.launcher else {
                     return;
                 };
@@ -1391,32 +1790,28 @@ delegate_noop!(Shell: ignore wl_surface::WlSurface);
 delegate_noop!(Shell: ignore wl_output::WlOutput);
 delegate_noop!(Shell: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
 
-/// Open the launcher overlay: reload the application list (so newly
-/// installed apps appear), reset the search, and create an
-/// overlay-layer surface covering the output with exclusive keyboard
-/// focus.
-fn open_launcher(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+/// Create a full-output overlay layer surface with exclusive
+/// keyboard focus (launcher / overview).
+fn create_overlay(
+    shell: &Shell,
+    qh: &QueueHandle<Shell>,
+    kind: WindowKind,
+    namespace: &str,
+) -> Option<LayerWindow> {
     let (Some(compositor), Some(layer_shell)) =
         (shell.compositor.clone(), shell.layer_shell.clone())
     else {
-        eprintln!("gauge-shell: cannot open launcher (missing globals)");
-        return;
+        eprintln!("gauge-shell: cannot open {namespace} (missing globals)");
+        return None;
     };
-    let entries = crate::launcher::load_applications();
-    eprintln!("gauge-shell: launcher open ({} apps)", entries.len());
-    shell.launcher_state = Some(LauncherState::new(entries));
-    shell.repeat = None;
-    shell.pending_launch = false;
-    shell.pending_close_launcher = false;
-
     let surface = compositor.create_surface(qh, ());
     let layer_surface = layer_shell.get_layer_surface(
         &surface,
         None,
         zwlr_layer_shell_v1::Layer::Overlay,
-        "gauge-launcher".to_string(),
+        namespace.to_string(),
         qh,
-        WindowKind::Launcher,
+        kind,
     );
     layer_surface.set_anchor(
         zwlr_layer_surface_v1::Anchor::Top
@@ -1431,7 +1826,25 @@ fn open_launcher(shell: &mut Shell, qh: &QueueHandle<Shell>) {
         .set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
     layer_surface.set_margin(0, 0, 0, 0);
     surface.commit();
-    shell.launcher = Some(LayerWindow::new(surface, layer_surface, 0));
+    Some(LayerWindow::new(surface, layer_surface, 0))
+}
+
+/// Open the launcher overlay: reload the application list (so newly
+/// installed apps appear), reset the search, and create an
+/// overlay-layer surface covering the output with exclusive keyboard
+/// focus. Closes the overview first (never both at once).
+fn open_launcher(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+    close_overview(shell);
+    let Some(window) = create_overlay(shell, qh, WindowKind::Launcher, "gauge-launcher") else {
+        return;
+    };
+    let entries = crate::launcher::load_applications();
+    eprintln!("gauge-shell: launcher open ({} apps)", entries.len());
+    shell.launcher_state = Some(LauncherState::new(entries));
+    shell.repeat = None;
+    shell.pending_launch = false;
+    shell.pending_close_launcher = false;
+    shell.launcher = Some(window);
 }
 
 fn close_launcher(shell: &mut Shell) {
@@ -1443,6 +1856,37 @@ fn close_launcher(shell: &mut Shell) {
     shell.pending_launch = false;
     shell.pending_close_launcher = false;
     shell.pointer_on_launcher = false;
+}
+
+/// Open the overview （編成表） overlay from the latest state
+/// snapshot. Closes the launcher first (never both at once).
+fn open_overview(shell: &mut Shell, qh: &QueueHandle<Shell>, state: &ShellState) {
+    close_launcher(shell);
+    let Some(window) = create_overlay(shell, qh, WindowKind::Overview, "gauge-overview") else {
+        return;
+    };
+    let windows: usize = state.workspaces.iter().map(|ws| ws.windows.len()).sum();
+    eprintln!(
+        "gauge-shell: overview open ({}番線, {}両)",
+        state.workspaces.len(),
+        windows
+    );
+    shell.overview_state = Some(OverviewState::new(state));
+    shell.repeat = None;
+    shell.pending_overview_activate = false;
+    shell.pending_close_overview = false;
+    shell.overview = Some(window);
+}
+
+fn close_overview(shell: &mut Shell) {
+    if let Some(mut window) = shell.overview.take() {
+        window.destroy();
+    }
+    shell.overview_state = None;
+    shell.repeat = None;
+    shell.pending_overview_activate = false;
+    shell.pending_close_overview = false;
+    shell.pointer_on_overview = false;
 }
 
 /// Entry point for `gauge-comp shell`.
@@ -1514,6 +1958,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let state_path = state_file_path();
     let mut current_state = read_state(&state_path).unwrap_or_default();
     let mut seen_launcher_toggle = current_state.launcher_toggle;
+    let mut seen_overview_toggle = current_state.overview_toggle;
     let mut current_clock = clock_string();
     let mut last_poll = Instant::now() - Duration::from_secs(1);
 
@@ -1533,6 +1978,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if shell.launcher.as_ref().is_some_and(|window| window.closed) {
             close_launcher(&mut shell);
+        }
+        if shell.overview.as_ref().is_some_and(|window| window.closed) {
+            close_overview(&mut shell);
         }
         connection.flush()?;
 
@@ -1559,13 +2007,48 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if shell.pending_close_launcher {
             close_launcher(&mut shell);
         }
+        if shell.pending_overview_activate {
+            shell.pending_overview_activate = false;
+            let action = shell
+                .overview_state
+                .as_ref()
+                .and_then(|state| state.activate());
+            match action {
+                Some(action) => {
+                    let seq = next_command_seq(shell.command_seq);
+                    let command = ShellCommand { seq, action };
+                    let path = command_file_path();
+                    match write_command(&path, &command) {
+                        Ok(()) => {
+                            shell.command_seq = seq;
+                            eprintln!("gauge-shell: overview command {command:?}");
+                            close_overview(&mut shell);
+                        }
+                        Err(err) => {
+                            // Stay open so the user can retry / Esc.
+                            eprintln!("gauge-shell: cannot write {}: {err}", path.display());
+                        }
+                    }
+                }
+                None => {
+                    // Nothing selectable: stay open.
+                }
+            }
+        }
+        if shell.pending_close_overview {
+            close_overview(&mut shell);
+        }
 
-        // Key auto-repeat while the launcher is open.
-        if shell.launcher.is_some()
+        // Key auto-repeat while the launcher / overview is open.
+        if (shell.launcher.is_some() || shell.overview.is_some())
             && let Some((keycode, next)) = shell.repeat
             && Instant::now() >= next
         {
-            shell.launcher_key(keycode);
+            if shell.launcher.is_some() {
+                shell.launcher_key(keycode);
+            } else {
+                shell.overview_key(keycode);
+            }
             if shell.repeat.is_some() {
                 shell.repeat = Some((keycode, Instant::now() + Duration::from_millis(50)));
             }
@@ -1577,21 +2060,47 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 && state != current_state
             {
                 let workspace_changed = state.current != current_state.current;
+                let launcher_toggled = state.launcher_toggle != seen_launcher_toggle;
+                let overview_toggled = state.overview_toggle != seen_overview_toggle;
+                seen_launcher_toggle = state.launcher_toggle;
+                seen_overview_toggle = state.overview_toggle;
                 current_state = state;
                 if let Some(bar) = &mut shell.bar {
                     bar.dirty = true;
                 }
-                if current_state.launcher_toggle != seen_launcher_toggle {
-                    seen_launcher_toggle = current_state.launcher_toggle;
+                // Opening one overlay closes the other (handled in
+                // open_launcher / open_overview), so Super+D while
+                // the overview is open switches straight to the
+                // launcher and vice versa.
+                if launcher_toggled {
                     if shell.launcher.is_some() {
                         close_launcher(&mut shell);
                     } else {
                         open_launcher(&mut shell, &qh);
                     }
-                } else if workspace_changed && shell.launcher.is_some() {
-                    // 転線 while the launcher is open: close it so
-                    // focus lands on the new 番線.
+                }
+                if overview_toggled {
+                    if shell.overview.is_some() {
+                        close_overview(&mut shell);
+                    } else {
+                        open_overview(&mut shell, &qh, &current_state);
+                    }
+                } else if workspace_changed
+                    && !launcher_toggled
+                    && (shell.launcher.is_some() || shell.overview.is_some())
+                {
+                    // 転線 (Super+digit) while an overlay is open:
+                    // close it so focus lands on the new 番線.
                     close_launcher(&mut shell);
+                    close_overview(&mut shell);
+                }
+                // Live-refresh the overview (titles, windows
+                // opening/closing) while it stays open.
+                if shell.overview.is_some()
+                    && let Some(overview_state) = &mut shell.overview_state
+                {
+                    overview_state.update(&current_state);
+                    shell.mark_overview_dirty();
                 }
             }
             let clock = clock_string();
@@ -1601,6 +2110,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     bar.dirty = true;
                 }
                 shell.mark_launcher_dirty();
+                shell.mark_overview_dirty();
             }
         }
 
@@ -1625,6 +2135,20 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &current_clock,
             );
             window.present(WindowKind::Launcher, &shm, &qh, &pixels);
+        }
+        if let Some(window) = &mut shell.overview
+            && window.dirty
+            && !window.frame_pending
+            && let Some(overview_state) = &shell.overview_state
+        {
+            let pixels = draw_overview(
+                window.width,
+                window.height,
+                overview_state,
+                shell.font.as_ref(),
+                &current_clock,
+            );
+            window.present(WindowKind::Overview, &shm, &qh, &pixels);
         }
         connection.flush()?;
 
@@ -1673,9 +2197,14 @@ mod tests {
         ShellState {
             current,
             launcher_toggle: 0,
+            overview_toggle: 0,
             workspaces: occupied
                 .iter()
-                .map(|&occupied| WorkspaceState { occupied, layout })
+                .map(|&occupied| WorkspaceState {
+                    occupied,
+                    layout,
+                    windows: Vec::new(),
+                })
                 .collect(),
         }
     }
@@ -1829,10 +2358,10 @@ mod tests {
             dump_state.push_char('e');
             dump_state.move_selection(1);
             let pixels = draw_launcher(1280, 720, &dump_state, font.as_ref(), "18:42");
-            let mut ppm = format!("P6\n1280 720\n255\n").into_bytes();
+            let mut ppm = b"P6\n1280 720\n255\n".to_vec();
             for pixel in &pixels {
                 // Composite over black for viewing.
-                let a = ((pixel >> 24) & 0xFF) as u32;
+                let a = (pixel >> 24) & 0xFF;
                 for shift in [16, 8, 0] {
                     ppm.push((((pixel >> shift) & 0xFF) * a / 255) as u8);
                 }
@@ -1844,6 +2373,99 @@ mod tests {
         state.push_char('z');
         let pixels = draw_launcher(1280, 720, &state, None, "12:34");
         assert_eq!(pixels.len(), 1280 * 720);
+    }
+
+    #[test]
+    fn overview_layout_and_draw() {
+        use crate::state_file::WindowState;
+        let shell_state = ShellState {
+            current: 1,
+            launcher_toggle: 0,
+            overview_toggle: 1,
+            workspaces: vec![
+                WorkspaceState {
+                    occupied: true,
+                    layout: LayoutMode::Floating,
+                    windows: vec![WindowState {
+                        id: 1,
+                        title: "foot".to_string(),
+                        app_id: "foot".to_string(),
+                        focused: false,
+                    }],
+                },
+                WorkspaceState {
+                    occupied: true,
+                    layout: LayoutMode::Tiling,
+                    windows: vec![
+                        WindowState {
+                            id: 2,
+                            title: "xterm 日本語".to_string(),
+                            app_id: "XTerm".to_string(),
+                            focused: true,
+                        },
+                        WindowState {
+                            id: 3,
+                            title: String::new(),
+                            app_id: String::new(),
+                            focused: false,
+                        },
+                    ],
+                },
+                WorkspaceState {
+                    occupied: false,
+                    layout: LayoutMode::Floating,
+                    windows: Vec::new(),
+                },
+            ],
+        };
+        let overview = OverviewState::new(&shell_state);
+        // header+1, header+2, header+empty = 7 rows; focused selected.
+        assert_eq!(overview.rows.len(), 7);
+        assert_eq!(overview.selected, 3);
+
+        let layout = overview_layout(1280, 720, overview.rows.len());
+        assert_eq!(layout.panel_width, 760);
+        assert_eq!(layout.rows_visible, 7);
+        assert!(layout.contains(640.0, layout.panel_y as f64 + 10.0));
+        assert!(!layout.contains(10.0, 10.0));
+        assert_eq!(layout.row_at(640.0, layout.rows_y as f64 + 5.0), Some(0));
+        assert_eq!(
+            layout.row_at(
+                640.0,
+                layout.rows_y as f64 + OVERVIEW_ROW_HEIGHT as f64 + 5.0
+            ),
+            Some(1)
+        );
+        assert_eq!(layout.row_at(10.0, layout.rows_y as f64 + 5.0), None);
+        // Small output: fewer rows visible, panel still fits.
+        let small = overview_layout(800, 480, 18);
+        assert!(small.rows_visible < 18);
+        assert!(small.panel_y + small.panel_height <= 480);
+
+        // Bitmap fallback path (no system font).
+        let pixels = draw_overview(1280, 720, &overview, None, "12:34");
+        let at = |x: u32, y: u32| pixels[(y * 1280 + x) as usize];
+        assert_eq!(at(0, 0), 0x9900_0000);
+        assert_eq!(at(layout.panel_x, layout.panel_y), COLOR_LED);
+        // Selected row (index 3, xterm) is highlighted.
+        let selected_y = layout.rows_y + 3 * OVERVIEW_ROW_HEIGHT;
+        assert_eq!(at(layout.panel_x + 4, selected_y + 4), COLOR_LED);
+        // Header row (index 0) has the dark strip.
+        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), COLOR_DARK);
+        // Optional visual check: GAUGE_RENDER_DUMP_OVERVIEW=/tmp/overview.ppm
+        // cargo test overview_layout_and_draw -- --nocapture
+        if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP_OVERVIEW") {
+            let font = load_font();
+            let pixels = draw_overview(1280, 720, &overview, font.as_ref(), "18:42");
+            let mut ppm = b"P6\n1280 720\n255\n".to_vec();
+            for pixel in &pixels {
+                let a = (pixel >> 24) & 0xFF;
+                for shift in [16, 8, 0] {
+                    ppm.push((((pixel >> shift) & 0xFF) * a / 255) as u8);
+                }
+            }
+            std::fs::write(&path, ppm).unwrap();
+        }
     }
 
     #[test]

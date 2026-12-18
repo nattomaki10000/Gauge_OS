@@ -16,13 +16,13 @@ use smithay::{
     },
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
-        compositor::{CompositorClientState, CompositorState},
+        compositor::{CompositorClientState, CompositorState, with_states},
         input_method::InputMethodManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
-            xdg::XdgShellState,
+            xdg::{XdgShellState, XdgToplevelSurfaceData},
         },
         shm::ShmState,
         socket::ListeningSocketSource,
@@ -36,7 +36,7 @@ use smithay::{
 
 use crate::{
     config::LayoutMode,
-    state_file::{ShellState, WorkspaceState},
+    state_file::{ShellAction, ShellState, WindowState, WorkspaceState},
     workspace::{Workspace, surface_of},
 };
 
@@ -74,6 +74,20 @@ pub struct Compositor {
     /// Super+D press counter, published in the state file; the shell
     /// toggles the launcher （発車） whenever it changes.
     launcher_toggle: u64,
+    /// Super+O press counter, published in the state file; the shell
+    /// toggles the overview （編成表） whenever it changes.
+    overview_toggle: u64,
+    /// Stable IDs for windows, published in the state file so the
+    /// shell can refer to a window in a command (overview focus).
+    /// Assigned on first sight, pruned when the window dies.
+    window_ids: Vec<(Window, u64)>,
+    next_window_id: u64,
+    /// Seq of the last shell command executed (or already on disk
+    /// at startup, so a stale command.json is never re-executed).
+    last_command_seq: u64,
+    /// (mtime, len) of command.json at last check, to avoid
+    /// re-reading it every frame.
+    last_command_stamp: Option<(std::time::SystemTime, u64)>,
     pub shm_state: ShmState,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
@@ -200,6 +214,17 @@ impl Compositor {
             output: None,
             published_state: None,
             launcher_toggle: 0,
+            overview_toggle: 0,
+            window_ids: Vec::new(),
+            next_window_id: 1,
+            // A command file left over from a previous compositor
+            // run must not execute again: start from its seq.
+            last_command_seq: crate::state_file::read_command(
+                &crate::state_file::command_file_path(),
+            )
+            .map(|command| command.seq)
+            .unwrap_or(0),
+            last_command_stamp: None,
             shm_state,
             output_manager_state,
             seat_state,
@@ -329,17 +354,66 @@ impl Compositor {
         changed
     }
 
-    /// Snapshot for the shell state file.
-    pub fn shell_state(&self) -> ShellState {
+    /// Stable ID for a window, assigned on first sight.
+    fn window_id(&mut self, window: &Window) -> u64 {
+        if let Some((_, id)) = self.window_ids.iter().find(|(w, _)| w == window) {
+            return *id;
+        }
+        let id = self.next_window_id;
+        self.next_window_id = self.next_window_id.wrapping_add(1).max(1);
+        self.window_ids.push((window.clone(), id));
+        id
+    }
+
+    /// Snapshot for the shell state file, including each 番線's
+    /// window list （編成表） with titles. Called from
+    /// [`Compositor::publish_state`], which runs every frame and
+    /// only writes when the JSON changed, so title changes reach
+    /// the shell without a dedicated hook (the xdg-shell
+    /// `title_changed` / X11 `property_notify` handlers also call
+    /// `publish_state` for immediacy).
+    pub fn shell_state(&mut self) -> ShellState {
+        // Assign IDs up front (needs &mut self) before borrowing
+        // the workspaces for the snapshot.
+        let all_windows: Vec<Window> = self
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.windows.iter().cloned())
+            .collect();
+        for window in &all_windows {
+            self.window_id(window);
+        }
+        let focused = self.focused_window();
+        let id_of = |window: &Window| {
+            self.window_ids
+                .iter()
+                .find(|(w, _)| w == window)
+                .map(|(_, id)| *id)
+                .unwrap_or(0)
+        };
         ShellState {
             current: self.current_workspace,
             launcher_toggle: self.launcher_toggle,
+            overview_toggle: self.overview_toggle,
             workspaces: self
                 .workspaces
                 .iter()
                 .map(|ws| WorkspaceState {
                     occupied: !ws.windows.is_empty(),
                     layout: ws.layout,
+                    windows: ws
+                        .windows
+                        .iter()
+                        .map(|window| {
+                            let (title, app_id) = window_title_app_id(window);
+                            WindowState {
+                                id: id_of(window),
+                                title,
+                                app_id,
+                                focused: focused.as_ref() == Some(window),
+                            }
+                        })
+                        .collect(),
                 })
                 .collect(),
         }
@@ -347,12 +421,13 @@ impl Compositor {
 
     /// Write the shell state file if it changed since last time.
     pub fn publish_state(&mut self) {
-        let json = self.shell_state().to_json();
+        let state = self.shell_state();
+        let json = state.to_json();
         if self.published_state.as_deref() == Some(json.as_str()) {
             return;
         }
         let path = crate::state_file::state_file_path();
-        match crate::state_file::write_state(&path, &self.shell_state()) {
+        match crate::state_file::write_state(&path, &state) {
             Ok(()) => self.published_state = Some(json),
             Err(err) => eprintln!("gauge-comp: failed to write {}: {err}", path.display()),
         }
@@ -366,6 +441,99 @@ impl Compositor {
         self.launcher_toggle = self.launcher_toggle.wrapping_add(1);
         eprintln!("gauge-comp: launcher toggle ({})", self.launcher_toggle);
         self.publish_state();
+    }
+
+    /// Super+O: ask the shell to open/close the overview （編成表）,
+    /// the same counter mechanism as the launcher.
+    pub fn toggle_overview(&mut self) {
+        self.overview_toggle = self.overview_toggle.wrapping_add(1);
+        eprintln!("gauge-comp: overview toggle ({})", self.overview_toggle);
+        self.publish_state();
+    }
+
+    /// Check `command.json` for a new shell command (overview
+    /// focus / 転線） and execute it. Called every frame from
+    /// [`Compositor::refresh`]; the file is only re-read when its
+    /// mtime/length changed, and a command runs only when its seq
+    /// is newer than the last one seen, so the same file is never
+    /// executed twice.
+    pub fn poll_shell_command(&mut self) {
+        let path = crate::state_file::command_file_path();
+        let Ok(metadata) = std::fs::metadata(&path) else {
+            return; // no command file (yet)
+        };
+        let stamp = (
+            metadata.modified().unwrap_or(std::time::UNIX_EPOCH),
+            metadata.len(),
+        );
+        if self.last_command_stamp == Some(stamp) {
+            return;
+        }
+        self.last_command_stamp = Some(stamp);
+        let Some(command) = crate::state_file::read_command(&path) else {
+            eprintln!("gauge-comp: ignoring malformed {}", path.display());
+            return;
+        };
+        if command.seq <= self.last_command_seq {
+            return; // stale or already executed
+        }
+        self.last_command_seq = command.seq;
+        self.execute_shell_action(command.action);
+    }
+
+    fn execute_shell_action(&mut self, action: ShellAction) {
+        match action {
+            ShellAction::SwitchWorkspace { workspace } => {
+                if workspace < self.workspaces.len() {
+                    eprintln!("gauge-comp: 編成表から{}番線へ転線", workspace + 1);
+                    self.switch_workspace(workspace);
+                } else {
+                    eprintln!("gauge-comp: shell command for unknown workspace {workspace}");
+                }
+            }
+            ShellAction::FocusWindow {
+                workspace: _hint,
+                window_id,
+            } => {
+                // Look the window up by ID across all 番線： it may
+                // have been moved （入換） or closed since the shell
+                // snapshot was taken.
+                let found = self.window_ids.iter().find_map(|(window, id)| {
+                    if *id != window_id {
+                        return None;
+                    }
+                    self.workspaces
+                        .iter()
+                        .position(|ws| ws.contains_window(window))
+                        .map(|index| (index, window.clone()))
+                });
+                let Some((index, window)) = found else {
+                    eprintln!(
+                        "gauge-comp: shell command for unknown window id {window_id}                          (closed already?)"
+                    );
+                    return;
+                };
+                if index != self.current_workspace {
+                    self.switch_workspace(index);
+                }
+                // In 特急 (fullscreen) mode only the target window is
+                // visible; make the chosen window the target.
+                if self.workspace().layout == LayoutMode::Fullscreen
+                    && self.workspace().fullscreen_target() != Some(&window)
+                {
+                    self.workspace_mut().set_fullscreen_target(window.clone());
+                    self.workspace_mut().apply_layout();
+                }
+                self.space_mut().raise_element(&window, true);
+                self.focus_window(Some(window));
+                self.refresh_pointer_focus();
+                eprintln!(
+                    "gauge-comp: 編成表から{}番線の車両 (id {window_id}) へ転線・フォーカス",
+                    index + 1
+                );
+                self.publish_state();
+            }
+        }
     }
 
     /// Re-arrange every workspace (e.g. after an output resize).
@@ -764,6 +932,11 @@ impl Compositor {
     /// Per-frame housekeeping: drop destroyed windows on every 番線,
     /// re-arrange where needed, and refresh spaces (output enter/leave).
     pub fn refresh(&mut self) {
+        // Forget IDs of windows that are gone.
+        {
+            use smithay::utils::IsAlive;
+            self.window_ids.retain(|(window, _)| window.alive());
+        }
         let mut current_changed = false;
         for (index, workspace) in self.workspaces.iter_mut().enumerate() {
             if workspace.retain_alive() && index == self.current_workspace {
@@ -798,8 +971,44 @@ impl Compositor {
             let target = self.workspace().topmost_visible_window();
             self.focus_window(target);
         }
+        // Shell commands (overview focus / 転線） run last so their
+        // focus decision is not overwritten by the exclusive-layer
+        // handling above while the overview surface is closing.
+        self.poll_shell_command();
         self.publish_state();
     }
+}
+
+/// (title, app_id) for the state file. xdg-shell windows report
+/// both through their toplevel role attributes; X11 windows report
+/// the WM_NAME title and WM_CLASS class (instance as fallback).
+/// Either may be empty; the shell decides what to display.
+fn window_title_app_id(window: &Window) -> (String, String) {
+    if let Some(toplevel) = window.toplevel() {
+        return with_states(toplevel.wl_surface(), |states| match states
+            .data_map
+            .get::<XdgToplevelSurfaceData>()
+        {
+            Some(data) => {
+                let data = data.lock().unwrap();
+                (
+                    data.title.clone().unwrap_or_default(),
+                    data.app_id.clone().unwrap_or_default(),
+                )
+            }
+            None => (String::new(), String::new()),
+        });
+    }
+    if let Some(x11) = window.x11_surface() {
+        let class = x11.class();
+        let app_id = if class.is_empty() {
+            x11.instance()
+        } else {
+            class
+        };
+        return (x11.title(), app_id);
+    }
+    (String::new(), String::new())
 }
 
 /// Data associated with a wayland client that connects to Compositor.

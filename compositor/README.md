@@ -26,7 +26,8 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 これで Phase 1（MVP コンポジタ）は完了。Phase 2 の最初として
 ランチャー（発車）を実装し、VM で実地確認済み。続いて
 スクリーンショット（組み込み撮影＋wlr-screencopy）を実装した
-（VM 実地確認はこれから）。
+（VM 実地確認はこれから）。さらにオーバービュー（編成表）を
+先行実装した（こちらも VM 実地確認はこれから）。
 
 できること:
 
@@ -174,6 +175,40 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     して返す簡易対応
   - PNG エンコードは `png` クレート（純 Rust、CI の apt 依存追加なし）
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §11
+- **オーバービュー（編成表）**: `Super+O` で発車標風オーバーレイ
+  （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
+  全番線の見出し（番線番号・普通/編成/特急・両数、現在の番線に
+  「▶ 現在」）と、その下に号車ごとのウィンドウ行（タイトル、
+  右に app_id、フォーカス中は「● フォーカス中」）を一覧表示する。
+  空の番線は「（空車）」行で表示され、選ぶとその番線へ転線する。
+  上下キー／Tab・Shift+Tab／Ctrl+N・Ctrl+P で選択（見出しは飛ばし、
+  端で回る）、左右キーで番線単位に移動、Enter で選んだウィンドウの
+  番線へ転線してフォーカス（特急モードの番線ではそのウィンドウを
+  全画面対象にする）、Esc / Super+O で閉じる。マウスでもホバー選択・
+  クリック決定・パネル外クリックで閉じることができる。
+  キーリピート対応。初期選択はフォーカス中のウィンドウ
+  - ランチャーとは同時表示しない（片方を開くともう片方は閉じる）。
+    転線（Super+数字）でも閉じる。開いている間にタイトル変更や
+    ウィンドウ開閉があれば一覧は追従し、選択は同じウィンドウに残る
+  - ウィンドウ一覧は state.json の各番線 `windows`
+    （`id` / `title` / `app_id` / `focused`）で渡す。タイトルは
+    xdg-shell の title/app_id、X11 は WM_NAME/WM_CLASS（無ければ
+    instance）から取る。文字列は JSON エスケープして渡し、
+    引用符・改行・日本語を含むタイトルでも壊れない。
+    タイトル変更は毎フレームの state 比較で拾うほか、xdg-shell の
+    `title_changed` / `app_id_changed`、X11 の `property_notify`
+    でも即時 publish する
+  - 選択結果はシェルが `$XDG_RUNTIME_DIR/gauge/command.json` に
+    `{"seq":...,"action":"focus_window","workspace":N,"window_id":M}`
+    （空番線は `"switch_workspace"`）を原子的に書き、コンポジタが
+    毎フレーム確認して実行する。`seq` は単調増加（Unix ナノ秒）で、
+    コンポジタは実行済み seq 以下を無視し、起動時に既存ファイルの
+    seq を記録するので、古いコマンドが再実行されることはない。
+    ウィンドウは ID で全番線から引き直すので、入換・クローズ済みでも
+    安全（無ければログのみ）。Super+O 自体はランチャーと同じく
+    state.json の `overview_toggle` カウンタで伝える。
+    設定 `overview_key = false` で無効化できる
+  - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -187,6 +222,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `input_method_command`（デフォルト `"fcitx5"`）、
   `xwayland`（XWayland の自動起動、デフォルト有効）、
   `launcher_key`（Super+D ランチャー、デフォルト有効）、
+  `overview_key`（Super+O オーバービュー、デフォルト有効）、
   `screenshot_key`（PrintScreen / Super+Shift+S、デフォルト有効）、
   `screenshot_dir`（保存先、デフォルト `~/Pictures`）、
   `xresources`（xrdb 自動実行、デフォルト有効）を読む。
@@ -196,7 +232,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、
-セッションファイル／greetd 統合、オーバービュー・通知（車内放送）・
+セッションファイル／greetd 統合、通知（車内放送）・
 ロック（入庫）等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
@@ -386,6 +422,11 @@ TTY 直接起動でも sway ネストでも同じ操作（ネストでは Super 
     `~/Pictures/gauge-*.png` が保存され、上下反転や色化けなく
     バーとウィンドウが写ること。`grim` でも撮れること（手順は
     [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §11）
+13. オーバービュー（編成表）: ウィンドウを複数番線に散らして
+    `Super+O` で全番線・全ウィンドウの一覧が出ること。上下/左右/Tab
+    で選んで Enter すると、その番線へ転線してそのウィンドウに
+    フォーカスすること。空の番線も表示されること（手順は
+    [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12）
 
 設定例（`~/.config/gauge/config.toml`）:
 
@@ -401,6 +442,7 @@ input_method = true
 # input_method_command = "fcitx5"    # 入力メソッドを差し替える場合
 xwayland = true
 launcher_key = true
+overview_key = true
 screenshot_key = true
 # screenshot_dir = "~/Pictures"      # 保存先を変える場合
 xresources = true
@@ -429,13 +471,18 @@ xresources = true
   （2026-12-17。一覧表示・絞り込み・Enter 起動・フォーカス復帰。
   foot 英字の全角化と xterm の日本語豆腐はゲスト側フォント設定で解決）
 - この開発VM（Ubuntu 24.04.5 LTS x86_64、GPU/ディスプレイ無し）で
-  `cargo fmt --check` / `cargo check` / `cargo clippy -- -D warnings` /
-  `cargo test`（52件: 番線数クランプ、レイアウト循環、キー割当、
+  `cargo fmt --check` / `cargo check` /
+  `cargo clippy --all-targets -- -D warnings` /
+  `cargo test`（70件: 番線数クランプ、レイアウト循環、キー割当、
   タイル分割、状態ファイルの読み書き、バー描画レイアウト、
-  日本語入力・XWayland・ランチャー・スクリーンショットの設定パース、
+  日本語入力・XWayland・ランチャー・オーバービュー・
+  スクリーンショットの設定パース、
   .desktop パース・絞り込み・Exec フィールドコード除去、
   ランチャー描画レイアウト、スクリーンショットの行反転・範囲
-  クランプ・BGRA 変換・保存先解決・PNG 書き出し等）/
+  クランプ・BGRA 変換・保存先解決・PNG 書き出し、
+  編成表の行構築・選択移動・番線ジャンプ・ライブ更新、
+  タイトル（引用符・改行・日本語）の JSON エスケープ往復、
+  command.json の直列化・seq 単調増加等）/
   `cargo build --release` すべて成功（警告なし）
 - ヘッドレス環境での起動: `auto` は udev を選び「no GPU found」で、
   `--backend winit` は従来通りホストセッション無しエラーで、
@@ -445,9 +492,18 @@ xresources = true
   発車標パネル・検索欄・選択行強調・日本語アプリ名（Noto Sans CJK）
   の表示を目視確認済み（テストの `GAUGE_RENDER_DUMP` 環境変数で
   PPM を書き出せる）
+- オーバービュー（編成表）の描画: 開発VMで `draw_overview` の出力を
+  画像化し、番線見出し（現在マーカー付き）・号車行・選択行強調・
+  フォーカス中表示・空車行・日本語タイトルの表示を目視確認済み
+  （テストの `GAUGE_RENDER_DUMP_OVERVIEW` 環境変数で PPM を書き出せる）
 
 未確認（VM実地確認が必要）:
 
+- **オーバービュー（編成表）の実表示・操作**: Super+O で一覧が
+  出ること、タイトル/app_id/フォーカス表示、上下/左右/Tab・
+  クリック選択、Enter で転線＋フォーカス（特急モード含む）、
+  Esc/Super+O で閉じること、ランチャーとの排他、タイトル変更の
+  追従（手順は VM-CHECKLIST.md §12）。両バックエンドとも未確認
 - **スクリーンショットの実撮影**: PrintScreen / Super+Shift+S で
   PNG が保存されること、画像が上下反転・左右反転・色化けしていない
   こと（読み戻しの行反転は理屈上正しいはずだが実地未確認）、
@@ -461,9 +517,9 @@ xresources = true
 
 ## 次のステップ
 
-1. VMでスクリーンショットを確認する（VM-CHECKLIST.md §11）
+1. VMでスクリーンショットを確認する（VM-CHECKLIST.md §11）。
+   あわせてオーバービュー（編成表）も確認する（§12）
 2. Phase 2 の続き: 通知（車内放送）、ロック（入庫）、
-   オーバービュー（運行図表）、
    画面共有（portal）、音量・輝度・ネットワーク、自動起動、
    greetd ログインセッション
 3. linux-dmabuf、複数出力・ホットプラグ、設定の本実装
