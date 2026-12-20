@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
+        egl::EGLDevice,
         renderer::{
-            damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
+            ImportDma, damage::OutputDamageTracker, element::surface::WaylandSurfaceRenderElement,
             gles::GlesRenderer,
         },
         winit::{self, WinitEvent},
@@ -21,7 +22,7 @@ pub fn init_winit(
     event_loop: &mut EventLoop<'static, Compositor>,
     state: &mut Compositor,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut backend, winit) = winit::init()?;
+    let (mut backend, winit) = winit::init::<GlesRenderer>()?;
 
     let mode = Mode {
         size: backend.window_size(),
@@ -46,6 +47,16 @@ pub fn init_winit(
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
+
+    // linux-dmabuf global (client GPU buffers; portal screen
+    // sharing). Feedback main device from the EGL render node,
+    // like Smithay's anvil; v3 fallback when unknown.
+    let main_device = EGLDevice::device_for_display(backend.renderer().egl_context().display())
+        .and_then(|device| device.try_get_render_node())
+        .ok()
+        .flatten()
+        .map(|node| node.dev_id());
+    state.init_dmabuf(backend.renderer().dmabuf_formats(), main_device);
 
     state.map_output(&output);
 
@@ -75,6 +86,9 @@ pub fn init_winit(
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
+                    // Validate queued dmabuf imports before
+                    // rendering/captures this frame.
+                    state.process_dmabuf_imports(backend.renderer());
                     let size = backend.window_size();
                     let damage = Rectangle::from_size(size);
 

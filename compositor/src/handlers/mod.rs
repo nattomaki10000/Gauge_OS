@@ -1,4 +1,5 @@
 mod compositor;
+mod dmabuf;
 mod input_method;
 pub mod layer_shell;
 pub mod screencopy;

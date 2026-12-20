@@ -129,8 +129,23 @@
       5%刻み、入庫中も有効）、設定 `bar_indicators = false` /
       `media_keys = false` で無効化可。ゲスト側手順は
       VM-CHECKLIST.md §16。2026-12-20 ローカル実装・未push）
-- [ ] 音量・輝度・ネットワーク表示の VM 実地確認（push後、§16）
-- [ ] 画面共有（portal）
+- [x] 音量・輝度・ネットワーク表示の VM 実地確認（2026-12-20
+      西村さん確認。NET の IP 表示が出た。VOL/BRI/メディアキーは
+      音声・バックライトのある環境で未確認）
+- [x] 画面共有（portal）実装（linux-dmabuf-v1 グローバル追加
+      （linear modifier のみ広告、feedback 付き、両バックエンド）、
+      wlr-screencopy の v3 linux_dmabuf 提供＋dmabuf バッファへの
+      書き込み（xdg-desktop-portal-wlr の PipeWire 経路用）、
+      セッション環境変数（XDG_CURRENT_DESKTOP=Gauge 等）の
+      systemd --user / D-Bus activation への export＋
+      graphical-session.target 起動（udev のみ、終了時に解除）、
+      ゲスト用 `guest-portal-setup.sh`（portal/wlr/PipeWire 導入と
+      gauge-portals.conf・chooser_type=none 設定、冪等）と
+      `session/` テンプレート。モニタ全体のみ・カーソルなし。
+      設定 `portal = false` で連携を無効化可。ゲスト側手順は
+      VM-CHECKLIST.md §17。2026-12-20 ローカル実装・未push）
+- [ ] 画面共有（portal）の VM 実地確認（push後、§17。
+      Firefox/OBS で実際に写るか、上下・色、入庫中の遮断）
 - [ ] 設定ファイル整備、greetd ログインセッション
 
 ### Phase 3: 独自性 — 未着手

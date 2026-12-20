@@ -36,7 +36,7 @@ use smithay::{
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            ImportAll, ImportMem, ImportMemWl, Renderer,
+            ImportAll, ImportDma, ImportMem, ImportMemWl, Renderer,
             element::{AsRenderElements, RenderElement, surface::WaylandSurfaceRenderElement},
             gles::GlesRenderer,
         },
@@ -178,6 +178,16 @@ pub fn init_udev(
     let renderer = unsafe { GlesRenderer::new(egl_context) }
         .map_err(|e| err(format!("failed to create GLES renderer: {e}")))?;
     state.shm_state.update_formats(renderer.shm_formats());
+    // linux-dmabuf global (client GPU buffers; portal screen
+    // sharing allocates its capture buffers through it). The
+    // feedback main device is the GPU node we opened.
+    let main_device = std::fs::metadata(&gpu_path)
+        .map(|meta| {
+            use std::os::unix::fs::MetadataExt;
+            meta.rdev()
+        })
+        .ok();
+    state.init_dmabuf(renderer.dmabuf_formats(), main_device);
 
     let allocator = GbmAllocator::new(
         gbm.clone(),
@@ -450,6 +460,10 @@ impl Compositor {
             && let (Some(output), Some(drm_output)) =
                 (udev.output.clone(), udev.drm_output.as_mut())
         {
+            // Validate queued dmabuf imports before anything
+            // renders or captures this frame.
+            self.process_dmabuf_imports(&mut udev.renderer);
+
             // Cursor status: reset if the client surface died.
             if let CursorImageStatus::Surface(surface) = &self.cursor_status
                 && !surface.alive()

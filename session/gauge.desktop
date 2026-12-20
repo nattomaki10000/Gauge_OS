@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Gauge OS
+Comment=Railway-themed Wayland desktop environment
+Exec=gauge-comp
+Type=Application
+DesktopNames=Gauge

@@ -17,6 +17,7 @@ use smithay::{
     utils::{Logical, Point, SERIAL_COUNTER},
     wayland::{
         compositor::{CompositorClientState, CompositorState, with_states},
+        dmabuf::{DmabufGlobal, DmabufState, ImportNotifier},
         input_method::InputMethodManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -90,6 +91,19 @@ pub struct Compositor {
     /// re-reading it every frame.
     last_command_stamp: Option<(std::time::SystemTime, u64)>,
     pub shm_state: ShmState,
+    /// linux-dmabuf-v1 global state. The global itself is created
+    /// by the backend once it has a renderer (see
+    /// `crate::handlers::dmabuf`); `None` until then, or when the
+    /// renderer reports no linear formats.
+    pub dmabuf_state: DmabufState,
+    pub dmabuf_global: Option<DmabufGlobal>,
+    /// Whether screencopy may offer dmabuf buffers (portal
+    /// screen sharing). Set by `init_dmabuf`.
+    pub dmabuf_screencopy: bool,
+    /// Dmabuf imports waiting for renderer validation on the next
+    /// backend frame.
+    pub pending_dmabuf_imports:
+        Vec<(smithay::backend::allocator::dmabuf::Dmabuf, ImportNotifier)>,
     pub output_manager_state: OutputManagerState,
     pub seat_state: SeatState<Compositor>,
     pub data_device_state: DataDeviceState,
@@ -254,6 +268,10 @@ impl Compositor {
             .unwrap_or(0),
             last_command_stamp: None,
             shm_state,
+            dmabuf_state: DmabufState::new(),
+            dmabuf_global: None,
+            dmabuf_screencopy: false,
+            pending_dmabuf_imports: Vec::new(),
             output_manager_state,
             seat_state,
             data_device_state,

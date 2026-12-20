@@ -772,6 +772,91 @@ hostname -I
   無い場合は sysfs 書込を試すが、権限で失敗することがある
 
 
+## 17. 画面共有（portal、Phase 2）
+
+Firefox / Chromium / OBS の画面共有を、xdg-desktop-portal →
+xdg-desktop-portal-wlr → wlr-screencopy（dmabuf）→ PipeWire の
+経路で動かす。モニタ全体の共有のみ（単一出力、カーソルは
+写らない）。ウィンドウ単位の共有は未対応。設定
+`portal = false` で連携（環境変数 export と screencopy の
+dmabuf 提供）を止められる（grim の shm 撮影は残る）。
+
+前提: 新しいアーティファクト。まずゲストへセットアップ
+スクリプトをコピーして実行する（SSH越しでも可、冪等）:
+
+```sh
+# ホストから
+scp guest-portal-setup.sh tooru@<ゲストIP>:~/
+# ゲストで（SSHでもfootでも）
+sh ~/guest-portal-setup.sh
+```
+
+スクリプトは apt で xdg-desktop-portal /
+xdg-desktop-portal-wlr / pipewire / wireplumber /
+pipewire-pulse を入れ、
+`~/.config/xdg-desktop-portal/gauge-portals.conf`
+（＋保険の `portals.conf`）に ScreenCast/Screenshot → wlr、
+`~/.config/xdg-desktop-portal-wlr/config` に
+`chooser_type=none`（単一出力なので選択不要）を書き、
+PipeWire/WirePlumber のユーザーサービスを enable して、
+診断ブロックを表示する。既存設定は `.bak-gauge` に退避される。
+
+その後 gauge-comp を再起動する（TTYから直接起動、§7と同じ。
+環境変数の export と linux-dmabuf グローバルは起動時に行う）。
+起動ログに次が出ること:
+
+- `linux-dmabuf global (N linear formats, screencopy dmabuf on)`
+- `portal session environment exported (WAYLAND_DISPLAY DISPLAY ...)`
+
+確認（軽い順）:
+
+- [ ] foot で環境が揃っている:
+      `echo $XDG_CURRENT_DESKTOP $WAYLAND_DISPLAY $DISPLAY`
+      が `Gauge wayland-N :M` になる
+- [ ] systemd 側にも届いている:
+      `systemctl --user show-environment | grep -E 'WAYLAND|XDG_CURRENT'`
+      に gauge-comp の値が出る
+- [ ] portal が wlr バックエンドを選ぶ:
+      `busctl --user get-property org.freedesktop.portal.Desktop \
+        /org/freedesktop/portal/desktop \
+        org.freedesktop.portal.ScreenCast AvailableSourceTypes`
+      がエラーなく `u 1`（1 = MONITOR）を返す
+- [ ] 実共有: Firefox（無ければ
+      `sudo apt install -y --no-install-recommends firefox`。
+      snap 版だと portal 経路が変わることがあるので注意）で
+      `about:webrtc` か任意の WebRTC テストページを開き、
+      画面共有を開始すると、選択ダイアログなしでデスクトップ
+      全体（バー＋ウィンドウ）が上下反転・色化けなく写る。
+      OBS でも可（ソース追加 → 画面キャプチャ (PipeWire)）
+- [ ] 共有中に転線（Super+2）・ウィンドウ移動が追随する。
+      入庫（Super+L）中は共有映像が止まる／黒くなる
+      （ロック画面も含め一切渡さない仕様）
+- [ ] 共有を止めて再度開始できる（2回目も写る）
+- [ ] 設定 `portal = false` で起動し直すと、ログの
+      screencopy dmabuf が off になり環境変数 export も
+      行われない（grim は引き続き撮れる）
+
+うまくいかない場合:
+
+- 共有開始で何も起きない／すぐ終わる:
+  `journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr -n 100`
+  と gauge-comp のログ（dmabuf / screencopy の行）を記録する
+- `linux-dmabuf global` が出ない、または
+  `no linear dmabuf formats`: レンダラが linear フォーマットを
+  報告していない。起動ログ全体を記録する（この場合は shm 経路に
+  フォールバックするが、portal-wlr の shm は環境によって壊れる）
+- 映像が上下反転・色化け: その画面の写真と、使ったアプリ
+  （Firefox/OBS）とバージョンを記録する
+- portal が gtk 等の別バックエンドを選ぶ:
+  `cat ~/.config/xdg-desktop-portal/gauge-portals.conf` と
+  `echo $XDG_CURRENT_DESKTOP`（foot と
+  `systemctl --user show-environment` の両方）を記録する。
+  設定を変えたら
+  `systemctl --user restart xdg-desktop-portal xdg-desktop-portal-wlr`
+- PipeWire が動いていない:
+  `systemctl --user status pipewire wireplumber` の出力を記録する
+
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -793,6 +878,7 @@ hostname -I
 | 通知（車内放送）が出ない | §13。起動ログの `車内放送` / `notifications unavailable` の行と、`echo $DBUS_SESSION_BUS_ADDRESS` を記録する |
 | スクリーンショットが撮れない／画像が反転する | §11。ログの `screenshot requested` / `screenshot failed` と、反転した画像自体を記録する。PrintScreen はホストに取られることがあるので Super+Shift+S でも試す |
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
+| 画面共有が始まらない／映像が出ない | §17。`guest-portal-setup.sh` の診断ブロック、`journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr`、起動ログの `linux-dmabuf global` / `portal session environment` の行を記録する |
 | 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |

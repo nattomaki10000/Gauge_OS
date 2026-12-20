@@ -9,7 +9,7 @@
   （当面は同一バイナリの `gauge-comp shell` サブコマンド。配布を単一
   アーティファクトに保つため）
 - 設定ディレクトリ: `~/.config/gauge/`（`config.toml`）
-- 環境変数: `XDG_CURRENT_DESKTOP=Gauge`、`XDG_SESSION_DESKTOP=gauge`（セッション統合時に設定）
+- 環境変数: `XDG_CURRENT_DESKTOP=Gauge`、`XDG_SESSION_DESKTOP=gauge`、`XDG_SESSION_TYPE=wayland`（起動時に子プロセスへ設定。udev では systemd --user / D-Bus activation へも export）
 
 ## 現在の状態（Phase 1 完了、Phase 2 進行中、2026-12-17）
 
@@ -171,8 +171,11 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     からも撮影できる（`grim`、`grim -g "x,y wxh"` の範囲指定可）。
     Smithay 固定 rev に screencopy ハンドラが無いため、
     wayland-protocols-wlr のサーバーバインディングで直接実装した。
-    wl_shm（Xrgb8888）のみで linux-dmabuf は未対応（grim は shm に
-    フォールバックする）。`overlay_cursor` は受け付けるがカーソルは
+    wl_shm（Xrgb8888）に加え、linux-dmabuf グローバルが有効で
+    設定 `portal` が on のときは v3 の `linux_dmabuf` イベントで
+    dmabuf バッファ（Xrgb8888・linear のみ）も受け付ける
+    （xdg-desktop-portal-wlr の画面共有経路。grim は shm を使う）。
+    `overlay_cursor` は受け付けるがカーソルは
     合成しない。`copy_with_damage` は次フレームで全体を damage と
     して返す簡易対応
   - PNG エンコードは `png` クレート（純 Rust、CI の apt 依存追加なし）
@@ -268,6 +271,27 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §16）。ゲスト側は
   音量に wireplumber（wpctl）か pulseaudio-utils（pactl）、
   輝度に brightnessctl があると確実（無くても表示の一部は出る）
+- **画面共有（portal）**: xdg-desktop-portal +
+  xdg-desktop-portal-wlr + PipeWire 経由で Firefox / Chromium /
+  OBS がモニタ全体を共有できる配線。コンポジタ側は
+  linux-dmabuf-v1 グローバル（linear modifier のみ広告、
+  dmabuf feedback 付き。両バックエンド、レンダラが linear を
+  報告しない場合は作らず shm のみ）、screencopy の dmabuf
+  バッファ書き込み、セッション環境変数の systemd --user /
+  D-Bus activation への export＋graphical-session.target 起動
+  （udev のみ。ネスト時はホストセッションを汚さないため
+  export しない。終了時に解除）を行う。ゲスト側のパッケージ
+  （xdg-desktop-portal / -wlr / pipewire / wireplumber）と
+  設定（`gauge-portals.conf` で ScreenCast/Screenshot → wlr、
+  wlr バックエンドは `chooser_type=none`）はリポジトリ直下の
+  `guest-portal-setup.sh` が冪等に用意する。モニタ全体のみで
+  カーソルは写らず、入庫中は共有にも一切渡さない。
+  ウィンドウ単位共有は未対応（ext-image-copy-capture と
+  新しい portal-wlr が必要）。設定 `portal = false` で
+  export と screencopy の dmabuf 提供を止められる
+  （grim の shm 撮影とクライアントの dmabuf バッファは残る）。
+  セッションファイル等のテンプレートは `../session/`
+  （手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §17）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -290,14 +314,16 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `lock_command`（デフォルトは swaylock 黒地・LED橙）、
   `autostart`（XDG autostart、デフォルト有効）、
   `bar_indicators`（音量・輝度・ネットワーク表示、デフォルト有効）、
-  `media_keys`（音量・輝度キー処理、デフォルト有効）を読む。
+  `media_keys`（音量・輝度キー処理、デフォルト有効）、
+  `portal`（画面共有連携、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
-linux-dmabuf（クライアントは shm 経路）、
-セッションファイル／greetd 統合、画面共有（portal）等のシェル拡充。
+tiled modifier の dmabuf（linear のみ広告）、ウィンドウ単位の
+画面共有、greetd 統合（セッションファイルは `../session/` に
+テンプレートのみ）等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -518,6 +544,7 @@ notifications = true
 lock_key = true
 # lock_command = "swaylock -c 000000"  # ロックコマンドを差し替える場合
 autostart = true
+portal = true
 ```
 
 ## 確認済み／未確認

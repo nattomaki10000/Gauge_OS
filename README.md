@@ -34,8 +34,11 @@ Phase 2 として、ランチャー（発車。Super+D）、スクリーンシ�
 （編成表。Super+O）、通知（車内放送）、ロック（入庫。Super+L）、
 自動起動（出庫。XDG autostart）を実装し、いずれも VM で
 実地確認済み。さらに発車標バーへの音量・輝度・ネットワーク表示と
-メディアキー対応をローカルで実装した（未push・VM実地確認は
-これから）。
+メディアキー対応を実装し、NET 表示を VM で実地確認済み
+（VOL/BRI・メディアキーは音声・バックライト環境で未確認）。
+さらに画面共有（xdg-desktop-portal + xdg-desktop-portal-wlr、
+linux-dmabuf 対応、ゲスト用 `guest-portal-setup.sh`）を
+ローカルで実装した（未push・VM実地確認はこれから）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを

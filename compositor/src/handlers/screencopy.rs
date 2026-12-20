@@ -9,8 +9,12 @@
 //! `delegate_dispatch2!(Compositor)`.
 //!
 //! Scope, deliberately small:
-//! - wl_shm buffers only (Xrgb8888). No linux_dmabuf event; grim
-//!   falls back to shm when dmabuf is not advertised.
+//! - wl_shm buffers (Xrgb8888) and, when the linux-dmabuf global
+//!   is up and `portal` config is on, dmabuf buffers via the v3
+//!   `linux_dmabuf` event (Xrgb8888, linear modifier only — the
+//!   frame is written from the CPU readback, see `crate::portal`).
+//!   xdg-desktop-portal-wlr uses the dmabuf path for screen
+//!   sharing; grim uses shm.
 //! - Single output: the requested wl_output is not matched against
 //!   ours (there is only one); regions are clamped to its extents.
 //! - `overlay_cursor` is accepted but the cursor is never composited
@@ -23,11 +27,12 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use smithay::{
+    backend::allocator::{Buffer as _, Fourcc, Modifier, dmabuf::DmabufSyncFlags},
     reexports::wayland_server::{
         Client, DataInit, DisplayHandle, New, Resource,
         protocol::{wl_buffer::WlBuffer, wl_shm},
     },
-    wayland::{Dispatch2, GlobalDispatch2, shm::with_buffer_contents_mut},
+    wayland::{Dispatch2, GlobalDispatch2, dmabuf::get_dmabuf, shm::with_buffer_contents_mut},
 };
 use wayland_protocols_wlr::screencopy::v1::server::{
     zwlr_screencopy_frame_v1::{self, ZwlrScreencopyFrameV1},
@@ -83,6 +88,20 @@ impl PendingScreencopy {
         let pixels = capture.region_bgra(region);
         let row_bytes = (region.2 * 4) as usize;
 
+        // Dmabuf buffer (xdg-desktop-portal-wlr screen sharing):
+        // write the same top-down BGRA pixels into the mapped
+        // linear plane. Non-linear buffers are refused — we only
+        // advertise linear, so this is a client error path.
+        if let Ok(dmabuf) = get_dmabuf(&self.buffer) {
+            let ok = write_capture_to_dmabuf(dmabuf, &pixels, region);
+            if ok {
+                self.send_ready(region);
+            } else {
+                self.frame.failed();
+            }
+            return;
+        }
+
         let written = with_buffer_contents_mut(&self.buffer, |ptr, len, data| {
             if data.width != region.2 as i32
                 || data.height != region.3 as i32
@@ -117,19 +136,7 @@ impl PendingScreencopy {
         });
 
         match written {
-            Ok(true) => {
-                self.frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
-                if self.with_damage && self.frame.version() >= 2 {
-                    self.frame.damage(0, 0, region.2, region.3);
-                }
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default();
-                let secs = now.as_secs();
-                self.frame
-                    .ready((secs >> 32) as u32, secs as u32, now.subsec_nanos());
-                self.buffer.release();
-            }
+            Ok(true) => self.send_ready(region),
             _ => self.frame.failed(),
         }
     }
@@ -140,6 +147,74 @@ impl PendingScreencopy {
             self.frame.failed();
         }
     }
+
+    /// flags/damage/ready + buffer release, shared by the shm
+    /// and dmabuf paths. Flags are empty: contents are top-down
+    /// (not y_inverted), which xdg-desktop-portal-wlr requires.
+    fn send_ready(&self, region: (u32, u32, u32, u32)) {
+        self.frame.flags(zwlr_screencopy_frame_v1::Flags::empty());
+        if self.with_damage && self.frame.version() >= 2 {
+            self.frame.damage(0, 0, region.2, region.3);
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        let secs = now.as_secs();
+        self.frame
+            .ready((secs >> 32) as u32, secs as u32, now.subsec_nanos());
+        self.buffer.release();
+    }
+}
+
+/// Write packed top-down BGRA `pixels` into a client's linear
+/// dmabuf. False on any mismatch (size, format, non-linear
+/// modifier, stride, mmap/sync failure).
+fn write_capture_to_dmabuf(
+    dmabuf: &smithay::backend::allocator::dmabuf::Dmabuf,
+    pixels: &[u8],
+    region: (u32, u32, u32, u32),
+) -> bool {
+    let format = dmabuf.format();
+    let size = dmabuf.size();
+    if size.w != region.2 as i32
+        || size.h != region.3 as i32
+        || !matches!(format.code, Fourcc::Xrgb8888 | Fourcc::Argb8888)
+        || format.modifier != Modifier::Linear
+        || dmabuf.num_planes() < 1
+    {
+        return false;
+    }
+    let Some(stride) = dmabuf.strides().next() else {
+        return false;
+    };
+    let mapping = match dmabuf.map_plane(
+        0,
+        smithay::backend::allocator::dmabuf::DmabufMappingMode::WRITE,
+    ) {
+        Ok(mapping) => mapping,
+        Err(err) => {
+            eprintln!("gauge-comp: screencopy dmabuf mmap failed: {err}");
+            return false;
+        }
+    };
+    let _ = dmabuf.sync_plane(0, DmabufSyncFlags::START | DmabufSyncFlags::WRITE);
+    // SAFETY: ptr/length describe the mmap of plane 0 (starting at
+    // the plane offset) as returned by Smithay; write_bgra_rows
+    // bounds-checks against the slice length. The client must not
+    // touch the buffer between copy and ready (protocol), and the
+    // sync ioctls bracket CPU access.
+    let dst =
+        unsafe { std::slice::from_raw_parts_mut(mapping.ptr().cast::<u8>(), mapping.length()) };
+    let ok = crate::portal::write_bgra_rows(
+        dst,
+        stride as usize,
+        pixels,
+        region.2,
+        region.3,
+        dmabuf.y_inverted(),
+    );
+    let _ = dmabuf.sync_plane(0, DmabufSyncFlags::END | DmabufSyncFlags::WRITE);
+    ok
 }
 
 impl Compositor {
@@ -180,6 +255,9 @@ impl Compositor {
             Some((_, _, width, height)) => {
                 frame.buffer(wl_shm::Format::Xrgb8888, width, height, width * 4);
                 if frame.version() >= 3 {
+                    if self.dmabuf_screencopy {
+                        frame.linux_dmabuf(Fourcc::Xrgb8888 as u32, width, height);
+                    }
                     frame.buffer_done();
                 }
             }

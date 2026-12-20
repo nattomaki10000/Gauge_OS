@@ -33,6 +33,7 @@
 //! autostart = true           # XDG autostart（出庫）: ~/.config/autostart 等
 //! bar_indicators = true      # 発車標バーに音量・輝度・ネットワーク表示
 //! media_keys = true          # 音量・輝度キー（XF86Audio*/XF86MonBrightness*）
+//! portal = true              # 画面共有（xdg-desktop-portal）連携
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -235,6 +236,13 @@ pub struct Config {
     /// focused client like any other key. Media keys also work
     /// while locked （入庫中） when enabled.
     pub media_keys: bool,
+    /// Whether to wire up screen sharing via xdg-desktop-portal:
+    /// export the session environment to systemd --user / D-Bus
+    /// activation (udev backend only) and offer dmabuf buffers
+    /// from wlr-screencopy for xdg-desktop-portal-wlr. When
+    /// false, neither happens; grim-style shm screencopy and
+    /// client dmabuf buffers still work. See `crate::portal`.
+    pub portal: bool,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -296,6 +304,7 @@ impl Default for Config {
             autostart: true,
             bar_indicators: true,
             media_keys: true,
+            portal: true,
         }
     }
 }
@@ -433,6 +442,11 @@ impl Config {
                     "false" => self.media_keys = false,
                     _ => {}
                 },
+                "portal" => match value {
+                    "true" => self.portal = true,
+                    "false" => self.portal = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -477,6 +491,7 @@ mod tests {
         assert!(config.autostart);
         assert!(config.bar_indicators);
         assert!(config.media_keys);
+        assert!(config.portal);
     }
 
     #[test]
@@ -508,6 +523,19 @@ mod tests {
         assert!(config.bar_indicators);
         assert!(config.media_keys);
         assert!(config.autostart);
+    }
+
+    #[test]
+    fn parses_portal_key() {
+        let mut config = Config::default();
+        config.parse("portal = false\n");
+        assert!(!config.portal);
+        // Invalid values must not clobber the previous one.
+        config.parse("portal = yes\n");
+        assert!(!config.portal);
+        config.parse("portal = true\n");
+        assert!(config.portal);
+        assert!(config.media_keys);
     }
 
     #[test]

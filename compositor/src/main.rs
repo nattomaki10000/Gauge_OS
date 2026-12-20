@@ -26,6 +26,7 @@ mod launcher;
 mod lock;
 mod notifications;
 mod overview;
+mod portal;
 mod screenshot;
 mod shell;
 mod state;
@@ -63,6 +64,8 @@ XDG autostart entries (~/.config/autostart, /etc/xdg/autostart)
 launch at start (config: autostart),
 volume/brightness media keys (config: media_keys; bar shows
 volume/brightness/network, config: bar_indicators),
+screen sharing via xdg-desktop-portal + xdg-desktop-portal-wlr
+(config: portal; guest setup: guest-portal-setup.sh),
 Ctrl+Alt+F1..F12 switch VT (udev backend).";
 
 struct Args {
@@ -136,15 +139,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         SelectedBackend::Udev => {
             backend::udev::init_udev(&mut event_loop, &mut state)?;
-            // We are the session now: point clients at us and drop any
-            // stale host-session variables inherited from the TTY login.
-            unsafe {
-                std::env::remove_var("DISPLAY");
-                std::env::set_var("XDG_SESSION_TYPE", "wayland");
-                std::env::set_var("XDG_CURRENT_DESKTOP", "Gauge");
-                std::env::set_var("XDG_SESSION_DESKTOP", "gauge");
-            }
+            // We are the session now: drop any stale host-session
+            // DISPLAY inherited from the TTY login (XWayland sets
+            // our own below).
+            unsafe { std::env::remove_var("DISPLAY") };
         }
+    }
+
+    // Session identity for children, both backends: apps launched
+    // from here run in Gauge, nested or not.
+    // XDG_CURRENT_DESKTOP=Gauge is what makes xdg-desktop-portal
+    // read gauge-portals.conf (ScreenCast -> wlr backend).
+    for (key, value) in portal::session_env() {
+        unsafe { std::env::set_var(key, value) };
     }
 
     // Set WAYLAND_DISPLAY to our socket name, so child processes connect to
@@ -181,6 +188,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         unsafe { std::env::remove_var("DISPLAY") };
         eprintln!("gauge-comp: XWayland disabled by config");
+    }
+
+    // Screen sharing (portal): portal backends are D-Bus/systemd
+    // activated, so they need our WAYLAND_DISPLAY etc. in the
+    // activation environment. Udev only — nested mode must not
+    // overwrite the host session's environment. See
+    // crate::portal.
+    let portal_exported = state.config.portal && matches!(selected, SelectedBackend::Udev);
+    if portal_exported {
+        portal::export_activation_environment();
+    } else if state.config.portal {
+        eprintln!(
+            "gauge-comp: portal environment not exported (nested backend); \
+             screen sharing needs the TTY session or manual env export"
+        );
     }
 
     // Publish the initial state for the shell, then start it (unless
@@ -229,6 +251,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // name), which would block the next session's fcitx5.
     if let Some(pid) = input_method_pid {
         unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+
+    if portal_exported {
+        portal::clear_activation_environment();
     }
 
     // Restore the TTY/DRM state before exiting (udev backend only).
