@@ -85,8 +85,10 @@ pub fn clamp_region(
 /// The damage tracker is static with `Transform::Normal` (not the
 /// output's own transform — the winit output is Flipped180 to
 /// compensate for host presentation), so the texture holds the scene
-/// in logical orientation. GLES readback (`glReadPixels`) returns
-/// rows bottom-first, hence the vertical flip into top-down RGBA.
+/// in logical orientation. Smithay's GLES projection already flips
+/// Y when rendering, so the `glReadPixels` readback comes back
+/// top-down as-is; flipping rows again produced upside-down PNGs
+/// (VM-verified 2026-12-20).
 pub fn capture_output(
     renderer: &mut GlesRenderer,
     output: &Output,
@@ -139,15 +141,16 @@ pub fn capture_output(
     Ok(Capture {
         width: size.w as u32,
         height: size.h as u32,
-        rgba: flip_rows(bytes, size.w as u32, size.h as u32),
+        rgba: packed_rgba(bytes, size.w as u32, size.h as u32),
     })
 }
 
-/// Flip packed RGBA rows vertically (bottom-up readback → top-down).
-fn flip_rows(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// Copy the readback into packed top-down RGBA, preserving row
+/// order (see `capture_output`: the readback is already top-down).
+fn packed_rgba(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
     let stride = width as usize * 4;
     let mut out = Vec::with_capacity(stride * height as usize);
-    for row in (0..height as usize).rev() {
+    for row in 0..height as usize {
         let start = row * stride;
         // A short readback should not happen; pad defensively rather
         // than panic inside the compositor.
@@ -264,6 +267,12 @@ impl Compositor {
     /// Fulfilled by the backend on its next frame
     /// ([`Compositor::process_captures`]).
     pub fn request_screenshot(&mut self) {
+        if self.is_locked() {
+            // 入庫中は撮影しない（キー自体も input 側で止まるが、
+            // 二重に守る）。
+            eprintln!("gauge-comp: 入庫中のためスクリーンショットを拒否しました");
+            return;
+        }
         self.pending_screenshot = true;
         eprintln!("gauge-comp: screenshot requested");
     }
@@ -273,6 +282,16 @@ impl Compositor {
     /// when nothing is queued.
     pub fn process_captures(&mut self, renderer: &mut GlesRenderer, output: &Output) {
         if !self.pending_screenshot && self.screencopy_queue.is_empty() {
+            return;
+        }
+        if self.is_locked() {
+            // 入庫中は screencopy (grim 等) にも画面を渡さない。
+            // 隠れたセッションはもちろん、ロック画面自体も渡さない。
+            self.pending_screenshot = false;
+            for pending in std::mem::take(&mut self.screencopy_queue) {
+                pending.fail();
+            }
+            eprintln!("gauge-comp: 入庫中のため画面キャプチャを拒否しました");
             return;
         }
         let screenshot = std::mem::take(&mut self.pending_screenshot);
@@ -319,10 +338,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flip_rows_reverses_row_order() {
-        // 1x2 image: red row, green row (bottom-up) -> green, red.
+    fn packed_rgba_preserves_row_order() {
+        // 1x2 image: red top row, green bottom row. The GLES
+        // readback is already top-down (VM-verified 2026-12-20:
+        // flipping here made saved PNGs upside down), so the row
+        // order must pass through unchanged. Screencopy clients
+        // (grim) share this Capture and get empty flags (not
+        // y_inverted), which likewise means top-down.
         let bytes = [255, 0, 0, 255, 0, 255, 0, 255];
-        assert_eq!(flip_rows(&bytes, 1, 2), [0, 255, 0, 255, 255, 0, 0, 255]);
+        assert_eq!(packed_rgba(&bytes, 1, 2), bytes);
     }
 
     #[test]
@@ -340,6 +364,18 @@ mod tests {
         );
         // Cropped to the blue pixel only.
         assert_eq!(capture.region_bgra((1, 0, 1, 1)), [255, 0, 0, 255]);
+
+        // 1x2 top-down (red over green): screencopy rows stay in
+        // top-to-bottom order, matching empty (not y_inverted) flags.
+        let capture = Capture {
+            width: 1,
+            height: 2,
+            rgba: vec![255, 0, 0, 255, 0, 255, 0, 255],
+        };
+        assert_eq!(
+            capture.region_bgra((0, 0, 1, 2)),
+            [0, 0, 255, 255, 0, 255, 0, 255]
+        );
     }
 
     #[test]

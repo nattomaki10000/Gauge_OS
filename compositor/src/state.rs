@@ -20,6 +20,7 @@ use smithay::{
         input_method::InputMethodManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        session_lock::{LockSurface, SessionLockManagerState, SessionLocker},
         shell::{
             wlr_layer::{KeyboardInteractivity, Layer, WlrLayerShellState},
             xdg::{XdgShellState, XdgToplevelSurfaceData},
@@ -125,6 +126,27 @@ pub struct Compositor {
     /// wlr-screencopy copy requests waiting for the next backend
     /// frame. See `crate::handlers::screencopy`.
     pub screencopy_queue: Vec<crate::handlers::screencopy::PendingScreencopy>,
+
+    /// ext-session-lock-v1 global （入庫）. See `crate::lock`.
+    pub session_lock_state: SessionLockManagerState,
+    /// Lock state machine (unlocked / locking / locked / defunct).
+    pub lock_phase: crate::lock::LockPhase,
+    /// Lock confirmation waiting for the first cleared frame
+    /// before the `locked` event is sent.
+    pub pending_locker: Option<SessionLocker>,
+    /// The ext-session-lock object that owns the lock, if any.
+    /// Lock surfaces from any other lock object are ignored.
+    pub current_lock: Option<
+        smithay::reexports::wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1,
+    >,
+    /// Mapped lock surfaces, one per output (single output for
+    /// now, but kept per-output like the protocol).
+    pub lock_surfaces: Vec<(Output, LockSurface)>,
+    /// Solid black background element drawn under lock surfaces.
+    pub lock_background: smithay::backend::renderer::element::solid::SolidColorBuffer,
+    /// When the lock command was last spawned (Super+L), for the
+    /// double-spawn cooldown in `crate::lock`.
+    pub lock_spawned_at: Option<std::time::Instant>,
 }
 
 impl Compositor {
@@ -162,6 +184,12 @@ impl Compositor {
         // NOTE: any client may bind the input-method / virtual-keyboard
         // globals for now (same as Smithay's anvil). Restricting them
         // to the input method process we spawned is future work.
+        // Session lock （入庫）: ext-session-lock-v1, swaylock by
+        // default. Any client may bind the global (same caveat as
+        // input-method below); only one locker is accepted at a
+        // time, see `crate::lock`.
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_client| true);
+
         let text_input_manager_state = TextInputManagerState::new::<Self>(&dh);
         let input_method_manager_state =
             InputMethodManagerState::new::<Self, _>(&dh, |_client| true);
@@ -241,6 +269,13 @@ impl Compositor {
             suppressed_keys: Vec::new(),
             pending_screenshot: false,
             screencopy_queue: Vec::new(),
+            session_lock_state,
+            lock_phase: crate::lock::LockPhase::default(),
+            pending_locker: None,
+            current_lock: None,
+            lock_surfaces: Vec::new(),
+            lock_background: crate::lock::new_lock_background(),
+            lock_spawned_at: None,
         };
         // wlr-screencopy-unstable-v1 for grim & friends.
         state.init_screencopy();
@@ -438,6 +473,9 @@ impl Compositor {
     /// the counter in the state file it polls. (Stopgap until a real
     /// shell protocol exists.)
     pub fn toggle_launcher(&mut self) {
+        if self.is_locked() {
+            return;
+        }
         self.launcher_toggle = self.launcher_toggle.wrapping_add(1);
         eprintln!("gauge-comp: launcher toggle ({})", self.launcher_toggle);
         self.publish_state();
@@ -446,6 +484,9 @@ impl Compositor {
     /// Super+O: ask the shell to open/close the overview （編成表）,
     /// the same counter mechanism as the launcher.
     pub fn toggle_overview(&mut self) {
+        if self.is_locked() {
+            return;
+        }
         self.overview_toggle = self.overview_toggle.wrapping_add(1);
         eprintln!("gauge-comp: overview toggle ({})", self.overview_toggle);
         self.publish_state();
@@ -478,6 +519,13 @@ impl Compositor {
             return; // stale or already executed
         }
         self.last_command_seq = command.seq;
+        if self.is_locked() {
+            // 入庫中に届いたシェルコマンド（転線・フォーカス）は
+            // 実行せず捨てる。解除後に古いコマンドが効かないよう
+            // seq だけ進めておく。
+            eprintln!("gauge-comp: 入庫中のためシェルコマンドを破棄しました");
+            return;
+        }
         self.execute_shell_action(command.action);
     }
 
@@ -575,6 +623,11 @@ impl Compositor {
         &self,
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
+        // While locked （入庫） the pointer can only ever be over
+        // the lock surface; windows and layers get no input.
+        if self.is_locked() {
+            return self.lock_surface_under(pos);
+        }
         // Overlay/top layers above windows, bottom/background below.
         if let Some((_, surface, loc)) = self.layer_under(pos, &[Layer::Overlay, Layer::Top]) {
             return Some((surface, loc));
@@ -597,6 +650,9 @@ impl Compositor {
     /// The topmost layer surface demanding exclusive keyboard focus
     /// (top/overlay layer only, per wlr-layer-shell convention).
     pub fn exclusive_layer_surface(&self) -> Option<WlSurface> {
+        if self.is_locked() {
+            return None;
+        }
         self.layer_shell_state
             .layer_surfaces()
             .rev()
@@ -613,6 +669,9 @@ impl Compositor {
     /// Give keyboard focus to a layer surface (exclusive / on-demand),
     /// deactivating windows.
     pub fn focus_layer_surface(&mut self, surface: WlSurface) {
+        if self.is_locked() {
+            return; // 入庫中はロック画面だけがフォーカスを持つ
+        }
         if self
             .seat
             .get_keyboard()
@@ -684,6 +743,11 @@ impl Compositor {
     /// Focus a window on the current workspace (or clear focus).
     /// Updates activated states and the workspace's last-focused memory.
     pub fn focus_window(&mut self, window: Option<Window>) {
+        if self.is_locked() {
+            // 入庫中はウィンドウへフォーカスを渡さない。解除時に
+            // last_focused へ戻すので、ここでは何もしない。
+            return;
+        }
         // An X11 window may not have its wl_surface yet; then focus
         // is cleared for now and `map_window_request` focuses again
         // once association has happened (in practice XWayland
@@ -932,6 +996,11 @@ impl Compositor {
     /// Per-frame housekeeping: drop destroyed windows on every 番線,
     /// re-arrange where needed, and refresh spaces (output enter/leave).
     pub fn refresh(&mut self) {
+        // 入庫まわり: ロッククライアントの死亡検知と、黒画面を
+        // 提示したあとの locked 通知。refresh は両バックエンドが
+        // フレーム提示直後に呼ぶので、ここで確認してよい。
+        self.check_lock_health();
+        self.confirm_pending_lock();
         // Forget IDs of windows that are gone.
         {
             use smithay::utils::IsAlive;
@@ -962,7 +1031,8 @@ impl Compositor {
         // when they go away, hand focus back to a window.
         if let Some(surface) = self.exclusive_layer_surface() {
             self.focus_layer_surface(surface);
-        } else if let Some(keyboard) = self.seat.get_keyboard()
+        } else if !self.is_locked()
+            && let Some(keyboard) = self.seat.get_keyboard()
             && let Some(focus) = keyboard.current_focus()
             && self.find_window(&focus).is_none()
         {

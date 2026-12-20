@@ -70,6 +70,8 @@ pub fn init_winit(
                     layer_map_for_output(&output).arrange();
                     state.sync_usable_area();
                     state.apply_all_layouts();
+                    // 入庫中ならロック画面を新しい大きさに合わせる。
+                    state.on_output_resized(&output);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::Redraw => {
@@ -78,23 +80,48 @@ pub fn init_winit(
 
                     {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
-                        smithay::desktop::space::render_output::<
-                            _,
-                            WaylandSurfaceRenderElement<GlesRenderer>,
-                            _,
-                            _,
-                        >(
-                            &output,
-                            renderer,
-                            &mut framebuffer,
-                            1.0,
-                            0,
-                            [state.space()],
-                            &[],
-                            &mut damage_tracker,
-                            [0.1, 0.1, 0.1, 1.0],
-                        )
-                        .unwrap();
+                        if state.is_locked() {
+                            // 入庫中: ロック画面と黒背景だけを描く。
+                            // ウィンドウ・バー・ランチャー等は一切出さない。
+                            let elements = state.lock_render_elements(renderer, &output);
+                            smithay::desktop::space::render_output::<
+                                _,
+                                crate::lock::LockRenderElements<GlesRenderer>,
+                                smithay::desktop::Window,
+                                _,
+                            >(
+                                &output,
+                                renderer,
+                                &mut framebuffer,
+                                1.0,
+                                0,
+                                std::iter::empty::<
+                                    &smithay::desktop::Space<smithay::desktop::Window>,
+                                >(),
+                                &elements,
+                                &mut damage_tracker,
+                                [0.0, 0.0, 0.0, 1.0],
+                            )
+                            .unwrap();
+                        } else {
+                            smithay::desktop::space::render_output::<
+                                _,
+                                WaylandSurfaceRenderElement<GlesRenderer>,
+                                _,
+                                _,
+                            >(
+                                &output,
+                                renderer,
+                                &mut framebuffer,
+                                1.0,
+                                0,
+                                [state.space()],
+                                &[],
+                                &mut damage_tracker,
+                                [0.1, 0.1, 0.1, 1.0],
+                            )
+                            .unwrap();
+                        }
                     }
                     backend.submit(Some(&[damage])).unwrap();
 
@@ -103,21 +130,25 @@ pub fn init_winit(
                     // does not disturb the submitted frame).
                     state.process_captures(backend.renderer(), &output);
 
-                    state.space().elements().for_each(|window| {
-                        window.send_frame(
-                            &output,
-                            state.start_time.elapsed(),
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
-                        )
-                    });
-                    for layer in layer_map_for_output(&output).layers() {
-                        layer.send_frame(
-                            &output,
-                            state.start_time.elapsed(),
-                            Some(Duration::ZERO),
-                            |_, _| Some(output.clone()),
-                        );
+                    if state.is_locked() {
+                        state.send_lock_frames(&output);
+                    } else {
+                        state.space().elements().for_each(|window| {
+                            window.send_frame(
+                                &output,
+                                state.start_time.elapsed(),
+                                Some(Duration::ZERO),
+                                |_, _| Some(output.clone()),
+                            )
+                        });
+                        for layer in layer_map_for_output(&output).layers() {
+                            layer.send_frame(
+                                &output,
+                                state.start_time.elapsed(),
+                                Some(Duration::ZERO),
+                                |_, _| Some(output.clone()),
+                            );
+                        }
                     }
 
                     state.refresh();

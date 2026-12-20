@@ -121,6 +121,10 @@ impl VirtualKeyboardHandler for Compositor {
                         Event::time(&event),
                         true,
                     );
+                } else if self.is_locked() {
+                    // 入庫中は通常クライアントの仮想キーボード
+                    // （wtype 等）からのキー注入を受け付けない。
+                    // ロック解除は物理キーボードからだけ。
                 } else {
                     // Any other virtual keyboard (e.g. wtype): treat
                     // like a physical keyboard, keybinds included.

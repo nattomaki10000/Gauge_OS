@@ -27,6 +27,9 @@
 //! screenshot_dir = "~/Pictures"  # 撮影PNGの保存先（未指定は ~/Pictures）
 //! xresources = true          # XWayland起動後に xrdb -merge ~/.Xresources
 //! notifications = true       # 通知（車内放送）D-Busサービスをシェルで受けるか
+//! lock_key = true            # Super+L でロック（入庫）
+//! lock_command = "swaylock"  # ロックコマンド（差し替え可。既定は黒地・LED橙）
+//!                            # ext-session-lock 対応クライアントであること
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -204,7 +207,33 @@ pub struct Config {
     /// shell provides this — an external `shell_command` replaces
     /// it entirely.
     pub notifications: bool,
+    /// Whether Super+L starts the lock client （入庫）. Disabling
+    /// this only removes the keybind; an ext-session-lock client
+    /// started some other way can still lock the session.
+    pub lock_key: bool,
+    /// Lock command (split on whitespace; no shell quoting) run
+    /// by Super+L. Must be an ext-session-lock client; the
+    /// default is swaylock with a black / LED-orange indicator
+    /// (see [`DEFAULT_LOCK_COMMAND`]).
+    pub lock_command: String,
 }
+
+/// Default lock command: swaylock in Gauge colours (black
+/// background, LED-orange ring/text, red on wrong password,
+/// green while verifying). Every flag here is a documented
+/// swaylock(1) option; colours are `rrggbb` without `#` (the
+/// config parser treats `#` as a comment start, and swaylock
+/// accepts the bare form).
+pub const DEFAULT_LOCK_COMMAND: &str = "swaylock --color 000000 \
+    --inside-color 0a0a0a --ring-color ff8c00 --text-color ff8c00 \
+    --key-hl-color ffd23f --bs-hl-color ff3333 --separator-color 000000 \
+    --line-color 000000 --inside-ver-color 0a0a0a \
+    --ring-ver-color 2ecc71 --text-ver-color 2ecc71 --line-ver-color 000000 \
+    --inside-wrong-color 1a0000 --ring-wrong-color ff3333 \
+    --text-wrong-color ff3333 --line-wrong-color 000000 \
+    --inside-clear-color 0a0a0a --ring-clear-color ff8c00 \
+    --text-clear-color ff8c00 --line-clear-color 000000 \
+    --indicator-radius 90 --indicator-thickness 8 --show-failed-attempts";
 
 /// Default input method command.
 pub const DEFAULT_INPUT_METHOD_COMMAND: &str = "fcitx5";
@@ -243,6 +272,8 @@ impl Default for Config {
             screenshot_dir: None,
             xresources: true,
             notifications: true,
+            lock_key: true,
+            lock_command: DEFAULT_LOCK_COMMAND.to_string(),
         }
     }
 }
@@ -359,6 +390,12 @@ impl Config {
                     "false" => self.notifications = false,
                     _ => {}
                 },
+                "lock_key" => match value {
+                    "true" => self.lock_key = true,
+                    "false" => self.lock_key = false,
+                    _ => {}
+                },
+                "lock_command" if !value.is_empty() => self.lock_command = value.to_string(),
                 _ => {}
             }
         }
@@ -398,6 +435,53 @@ mod tests {
         assert!(config.screenshot_dir.is_none());
         assert!(config.xresources);
         assert!(config.notifications);
+        assert!(config.lock_key);
+        assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
+    }
+
+    #[test]
+    fn parses_lock_keys() {
+        let mut config = Config::default();
+        config.parse("lock_key = false\nlock_command = \"swaylock -c 000000\"\n");
+        assert!(!config.lock_key);
+        assert_eq!(config.lock_command, "swaylock -c 000000");
+        // Invalid / empty values must not clobber the previous ones.
+        config.parse("lock_key = yes\nlock_command = \"\"\n");
+        assert!(!config.lock_key);
+        assert_eq!(config.lock_command, "swaylock -c 000000");
+        config.parse("lock_key = true\n");
+        assert!(config.lock_key);
+        assert!(config.notifications);
+    }
+
+    #[test]
+    fn default_lock_command_is_swaylock_with_documented_flags() {
+        // Only swaylock(1) options may appear here; an unknown flag
+        // makes swaylock exit immediately and the session never
+        // locks. Colours carry no '#' (config comment character).
+        let mut parts = DEFAULT_LOCK_COMMAND.split_whitespace();
+        assert_eq!(parts.next(), Some("swaylock"));
+        assert!(!DEFAULT_LOCK_COMMAND.contains('#'));
+        for flag in [
+            "--color",
+            "--inside-color",
+            "--ring-color",
+            "--text-color",
+            "--key-hl-color",
+            "--bs-hl-color",
+            "--separator-color",
+            "--line-color",
+            "--ring-ver-color",
+            "--ring-wrong-color",
+            "--indicator-radius",
+            "--indicator-thickness",
+            "--show-failed-attempts",
+        ] {
+            assert!(
+                DEFAULT_LOCK_COMMAND.split_whitespace().any(|p| p == flag),
+                "missing {flag}"
+            );
+        }
     }
 
     #[test]

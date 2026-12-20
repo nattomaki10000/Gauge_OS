@@ -21,6 +21,7 @@ mod grabs;
 mod handlers;
 mod input;
 mod launcher;
+mod lock;
 mod notifications;
 mod overview;
 mod screenshot;
@@ -53,6 +54,7 @@ Super+1..9 switch workspace (番線), Super+Shift+1..9 move window there,
 Super+T cycle layout floating/tiling/fullscreen (config: layout_cycle_key),
 Super+D toggle launcher (config: launcher_key),
 Super+O toggle overview (config: overview_key),
+Super+L lock session / 入庫 (config: lock_key, lock_command; swaylock),
 PrintScreen / Super+Shift+S screenshot to ~/Pictures
 (config: screenshot_key, screenshot_dir),
 Ctrl+Alt+F1..F12 switch VT (udev backend).";
@@ -148,7 +150,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.socket_name
     );
     eprintln!(
-        "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+D: launcher   Super+O: overview   Print: screenshot   Super+Shift+Q: quit"
+        "  Super+Return: terminal   Super+1..9: 番線   Super+T: layout   Super+D: launcher   Super+O: overview   Super+L: lock （入庫）   Print: screenshot   Super+Shift+Q: quit"
     );
 
     // Input method environment for child processes (terminal, shell,

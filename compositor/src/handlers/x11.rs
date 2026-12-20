@@ -56,6 +56,11 @@ impl XWaylandShellHandler for Compositor {
 
 impl XWaylandKeyboardGrabHandler for Compositor {
     fn keyboard_focus_for_xsurface(&self, surface: &WlSurface) -> Option<WlSurface> {
+        if self.is_locked() {
+            // 入庫中はX11アプリにキーボードグラブを渡さない
+            // （パスワード入力を奪われないため）。
+            return None;
+        }
         // Only managed windows may hold an X11 keyboard grab.
         let window = self.find_window(surface)?;
         if crate::workspace::is_override_redirect(&window) {

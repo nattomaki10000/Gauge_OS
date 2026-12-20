@@ -72,6 +72,8 @@ smithay::render_elements! {
     pub UdevRenderElements<R, E> where R: ImportAll + ImportMem;
     Pointer=PointerRenderElement<R>,
     Space=SpaceRenderElements<R, E>,
+    // 入庫中: ロック画面＋黒背景（crate::lock）。
+    Lock=crate::lock::LockRenderElements<R>,
 }
 
 impl<R, E> std::fmt::Debug for UdevRenderElements<R, E>
@@ -83,6 +85,7 @@ where
         match self {
             Self::Pointer(arg0) => f.debug_tuple("Pointer").field(arg0).finish(),
             Self::Space(arg0) => f.debug_tuple("Space").field(arg0).finish(),
+            Self::Lock(arg0) => f.debug_tuple("Lock").field(arg0).finish(),
             Self::_GenericCatcher(arg0) => f.debug_tuple("_GenericCatcher").field(arg0).finish(),
         }
     }
@@ -489,17 +492,35 @@ impl Compositor {
                     1.0,
                 ));
             }
-            match space_render_elements(&mut udev.renderer, [self.space()], &output, 1.0) {
-                Ok(space_elements) => {
-                    elements.extend(space_elements.into_iter().map(UdevRenderElements::Space));
+            // 入庫中はロック画面と黒背景だけを描く（ウィンドウ・
+            // バー等は出さない）。カーソルはロッククライアントの
+            // 指定に従うため通常通り重ねる。
+            let locked = self.is_locked();
+            if locked {
+                elements.extend(
+                    self.lock_render_elements(&mut udev.renderer, &output)
+                        .into_iter()
+                        .map(UdevRenderElements::Lock),
+                );
+            } else {
+                match space_render_elements(&mut udev.renderer, [self.space()], &output, 1.0) {
+                    Ok(space_elements) => {
+                        elements.extend(space_elements.into_iter().map(UdevRenderElements::Space));
+                    }
+                    Err(e) => {
+                        eprintln!("gauge-comp: failed to collect render elements: {e:?}")
+                    }
                 }
-                Err(e) => eprintln!("gauge-comp: failed to collect render elements: {e:?}"),
             }
 
             match drm_output.render_frame(
                 &mut udev.renderer,
                 &elements,
-                [0.1, 0.1, 0.1, 1.0],
+                if locked {
+                    [0.0, 0.0, 0.0, 1.0]
+                } else {
+                    [0.1, 0.1, 0.1, 1.0]
+                },
                 FrameFlags::empty(),
             ) {
                 Ok(result) => {
@@ -554,21 +575,25 @@ impl Compositor {
             self.process_captures(&mut udev.renderer, &output);
 
             // Frame callbacks + housekeeping, like the winit backend.
-            self.space().elements().for_each(|window| {
-                window.send_frame(
-                    &output,
-                    self.start_time.elapsed(),
-                    Some(Duration::ZERO),
-                    |_, _| Some(output.clone()),
-                )
-            });
-            for layer in layer_map_for_output(&output).layers() {
-                layer.send_frame(
-                    &output,
-                    self.start_time.elapsed(),
-                    Some(Duration::ZERO),
-                    |_, _| Some(output.clone()),
-                );
+            if self.is_locked() {
+                self.send_lock_frames(&output);
+            } else {
+                self.space().elements().for_each(|window| {
+                    window.send_frame(
+                        &output,
+                        self.start_time.elapsed(),
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    )
+                });
+                for layer in layer_map_for_output(&output).layers() {
+                    layer.send_frame(
+                        &output,
+                        self.start_time.elapsed(),
+                        Some(Duration::ZERO),
+                        |_, _| Some(output.clone()),
+                    );
+                }
             }
             self.refresh();
             let _ = self.display_handle.flush_clients();

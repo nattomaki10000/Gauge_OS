@@ -30,7 +30,13 @@ impl Compositor {
                     launcher: self.config.launcher_key,
                     overview: self.config.overview_key,
                     screenshot: self.config.screenshot_key,
+                    lock: self.config.lock_key,
                 };
+                // 入庫中はコンポジタのキーバインドをほぼ止める
+                // （VT切替と、クラッシュ復旧用の Super+L だけ）。
+                // 終了・スクショ・転線などは効かず、キーはロック
+                // 画面へそのまま渡る。
+                let locked = self.is_locked();
 
                 // The filter runs before Smithay forwards the key to
                 // the focused client or to an input-method keyboard
@@ -57,7 +63,17 @@ impl Compositor {
                             let raw_keysym =
                                 handle.raw_latin_sym_or_raw_current_sym().unwrap_or(keysym);
                             if key_state == KeyState::Pressed {
-                                match process_keybind(*modifiers, keysym, raw_keysym, keybinds) {
+                                let bound = if locked {
+                                    process_keybind_locked(
+                                        *modifiers,
+                                        keysym,
+                                        raw_keysym,
+                                        keybinds.lock,
+                                    )
+                                } else {
+                                    process_keybind(*modifiers, keysym, raw_keysym, keybinds)
+                                };
+                                match bound {
                                     Some(action) => {
                                         suppressed_keys.push(raw_keysym);
                                         FilterResult::Intercept(action)
@@ -90,6 +106,7 @@ impl Compositor {
                     KeyAction::ToggleLauncher => self.toggle_launcher(),
                     KeyAction::ToggleOverview => self.toggle_overview(),
                     KeyAction::Screenshot => self.request_screenshot(),
+                    KeyAction::Lock => self.spawn_lock(),
                     KeyAction::VtSwitch(vt) => {
                         // Only meaningful on the udev backend; nested runs
                         // have no session and ignore this.
@@ -166,7 +183,10 @@ impl Compositor {
 
                 let button_state = event.state();
 
-                if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+                if ButtonState::Pressed == button_state
+                    && !pointer.is_grabbed()
+                    && !self.is_locked()
+                {
                     let pos = pointer.current_location();
                     // Overlay/top layer surfaces sit above windows.
                     // On-demand/exclusive ones take keyboard focus on
@@ -278,6 +298,9 @@ enum KeyAction {
     ToggleOverview,
     /// PrintScreen / Super+Shift+S: full-output screenshot to PNG.
     Screenshot,
+    /// Super+L: lock the session （入庫） via the lock command.
+    /// While defunct (lock client died) this relaunches it.
+    Lock,
 }
 
 /// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
@@ -294,6 +317,7 @@ const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
 /// - `Super+D` — toggle the launcher （発車） (if `launcher_key`)
 /// - `Super+O` — toggle the overview （編成表） (if `overview_key`)
 /// - `PrintScreen`, `Super+Shift+S` — screenshot (if `screenshot_key`)
+/// - `Super+L` — lock session （入庫） (if `lock_key`)
 /// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
 ///   produced by xkb when Ctrl+Alt+F<n> is pressed)
 ///
@@ -306,6 +330,29 @@ struct KeybindConfig {
     launcher: bool,
     overview: bool,
     screenshot: bool,
+    lock: bool,
+}
+
+/// Keybinds while locked （入庫中）: only VT switching (the escape
+/// hatch) and Super+L (relaunch a dead lock client; a no-op while
+/// a locker is alive). Everything else — quit, terminal,
+/// workspace switching, screenshots — goes to the lock surface
+/// like any other key, i.e. does nothing there.
+fn process_keybind_locked(
+    modifiers: ModifiersState,
+    keysym: Keysym,
+    raw_keysym: Keysym,
+    lock_key: bool,
+) -> Option<KeyAction> {
+    if lock_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::l {
+        Some(KeyAction::Lock)
+    } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
+        Some(KeyAction::VtSwitch(
+            (keysym.raw() - XF86_SWITCH_VT_1 + 1) as i32,
+        ))
+    } else {
+        None
+    }
 }
 
 fn process_keybind(
@@ -337,6 +384,8 @@ fn process_keybind(
         Some(KeyAction::ToggleLauncher)
     } else if keybinds.overview && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::o {
         Some(KeyAction::ToggleOverview)
+    } else if keybinds.lock && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::l {
+        Some(KeyAction::Lock)
     } else if keybinds.screenshot
         && (keysym == Keysym::Print
             || (modifiers.logo && modifiers.shift && raw_keysym == Keysym::s))
@@ -360,6 +409,7 @@ mod tests {
         launcher: true,
         overview: true,
         screenshot: true,
+        lock: true,
     };
 
     fn mods(logo: bool, shift: bool) -> ModifiersState {
@@ -513,6 +563,74 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn lock_key_can_be_disabled() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::l, Keysym::l, ALL_KEYS),
+            Some(KeyAction::Lock)
+        );
+        assert_eq!(
+            process_keybind(
+                mods(true, false),
+                Keysym::l,
+                Keysym::l,
+                KeybindConfig {
+                    lock: false,
+                    ..ALL_KEYS
+                }
+            ),
+            None
+        );
+        // Plain "l" and Super+Shift+L go to the client.
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::l, Keysym::l, ALL_KEYS),
+            None
+        );
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::L, Keysym::l, ALL_KEYS),
+            None
+        );
+    }
+
+    #[test]
+    fn locked_keybinds_only_allow_vt_switch_and_relock() {
+        // Super+L still works (recovery if the locker died).
+        assert_eq!(
+            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, true),
+            Some(KeyAction::Lock)
+        );
+        // ...unless the keybind is disabled by config.
+        assert_eq!(
+            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, false),
+            None
+        );
+        // VT switch (Ctrl+Alt+F2 keysym) always works: escape hatch.
+        let vt2 = Keysym::new(XF86_SWITCH_VT_1 + 1);
+        assert_eq!(
+            process_keybind_locked(mods(false, false), vt2, vt2, false),
+            Some(KeyAction::VtSwitch(2))
+        );
+        // Quit / terminal / workspace / screenshot / launcher /
+        // overview must NOT fire while locked.
+        for (modifiers, keysym, raw) in [
+            (mods(true, true), Keysym::Q, Keysym::q),
+            (mods(true, false), Keysym::Return, Keysym::Return),
+            (mods(true, false), Keysym::_3, Keysym::_3),
+            (mods(true, true), Keysym::_3, Keysym::_3),
+            (mods(false, false), Keysym::Print, Keysym::Print),
+            (mods(true, true), Keysym::S, Keysym::s),
+            (mods(true, false), Keysym::d, Keysym::d),
+            (mods(true, false), Keysym::o, Keysym::o),
+            (mods(true, false), Keysym::t, Keysym::t),
+        ] {
+            assert_eq!(
+                process_keybind_locked(modifiers, keysym, raw, true),
+                None,
+                "locked keybind leaked for {keysym:?}"
+            );
+        }
     }
 
     #[test]
