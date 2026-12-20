@@ -673,6 +673,53 @@ which swaylock
   ログ末尾を記録する（シェルはロック中も生きている想定）
 
 
+## 15. 自動起動（出庫、Phase 2）
+
+起動時に XDG autostart の .desktop を実行する。対象は
+`~/.config/autostart/` と `/etc/xdg/autostart/`（同名なら
+ユーザー側が優先）。設定 `autostart = false`
+（`~/.config/gauge/config.toml`）で全体を止められる。
+
+前提: 出庫入りの新しいアーティファクトで TTY から直接起動
+（§7と同じ）。まず目印ファイルを作るエントリを置く。ゲストの
+foot で1行ずつ実行する:
+
+```sh
+mkdir -p ~/.config/autostart
+printf '[Desktop Entry]\nType=Application\nName=Gauge Test\nExec=sh -c "date >> $HOME/autostart-test.log"\n' > ~/.config/autostart/gauge-test.desktop
+cat ~/.config/autostart/gauge-test.desktop
+ls /etc/xdg/autostart/ 2>/dev/null
+```
+
+確認:
+
+- [ ] gauge-comp を起動し直すと `~/autostart-test.log` に日時が
+      1行増える。起動ログに `autostart （出庫）: Gauge Test` と
+      `1 entr(ies) launched`（件数は環境による）が出る
+- [ ] `Exec=xclock` のエントリ（`~/.config/autostart/xclock.desktop`）
+      を置いて起動し直すと、操作しなくても xclock が開く
+      （x11-apps が必要。XWayland 経由で日本語入力等は不要）
+- [ ] `/etc/xdg/autostart/` に fcitx5 のエントリがある環境では、
+      起動ログに `skipping ... already started by the compositor`
+      が出て、fcitx5 が二重起動しない（日本語入力が通常通り使える）
+- [ ] エントリに `Hidden=true` を足して起動し直すと実行されない。
+      `OnlyShowIn=GNOME;` でも実行されず、`OnlyShowIn=Gauge;` なら
+      実行される
+- [ ] 設定 `autostart = false` で起動し直すと、どのエントリも
+      実行されず、ログに `autostart （出庫） disabled by config` が出る
+- [ ] 確認後、テスト用エントリ
+      （`~/.config/autostart/gauge-test.desktop` 等）を消す
+
+うまくいかない場合:
+
+- 何も実行されない: 起動ログの `autostart` の行（件数・disabled・
+  failed）と `ls ~/.config/autostart/ /etc/xdg/autostart/`、
+  エントリの中身を記録する。`Exec` のプログラムが入っているか
+  （`which xclock` 等）も見る
+- 実行されるがすぐ落ちる: `Exec` を foot で直接実行してエラーを見る。
+  環境変数（`WAYLAND_DISPLAY` / `DISPLAY`）は起動時のものが渡る想定
+
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |

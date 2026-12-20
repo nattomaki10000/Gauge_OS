@@ -236,6 +236,21 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     外部シェル（`shell_command`）に差し替えた場合は車内放送も
     そのシェルの担当になる
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §13
+- **ロック（入庫）**: Super+L で ext-session-lock 対応の
+  swaylock を黒地・LED橙で起動。ロック中は通常ウィンドウ・
+  バー・通知を出さず入力もロック画面だけへ渡し、終了・撮影・
+  転線等のキーバインドと screencopy を無効化する。設定
+  `lock_key = false` / `lock_command` で選択可（手順は
+  [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §14）
+- **自動起動（出庫）**: XDG autostart 対応。起動時に
+  `~/.config/autostart` と `/etc/xdg/autostart` の .desktop を
+  実行する（同名はユーザー側優先、`Hidden=true` で無効化可。
+  `OnlyShowIn` / `NotShowIn` は Gauge で判定、`TryExec` /
+  `Terminal` / `X-GNOME-Autostart-enabled` / `-Delay` 対応、
+  `NoDisplay=true` では止めない）。コンポジタ起動済みの
+  入力メソッド（fcitx5）のエントリは二重起動しない。
+  設定 `autostart = false` で無効化できる（手順は
+  [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §15）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -253,14 +268,17 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `screenshot_key`（PrintScreen / Super+Shift+S、デフォルト有効）、
   `screenshot_dir`（保存先、デフォルト `~/Pictures`）、
   `xresources`（xrdb 自動実行、デフォルト有効）、
-  `notifications`（車内放送 D-Bus サービス、デフォルト有効）を読む。
+  `notifications`（車内放送 D-Bus サービス、デフォルト有効）、
+  `lock_key`（Super+L ロック、デフォルト有効）、
+  `lock_command`（デフォルトは swaylock 黒地・LED橙）、
+  `autostart`（XDG autostart、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
 
 まだ無いもの: 複数出力・ホットプラグ再構成、
 linux-dmabuf（クライアントは shm 経路）、
-セッションファイル／greetd 統合、ロック（入庫）等のシェル拡充。
+セッションファイル／greetd 統合、画面共有（portal）等のシェル拡充。
 
 設計原則（[`../CONCEPT.md`](../CONCEPT.md)）: ウィンドウ操作はフローティング／
 タイル／全画面・集中／バックグラウンド／最小化の**混在**で、車両（ウィンドウ）ごと・
@@ -478,6 +496,9 @@ screenshot_key = true
 # screenshot_dir = "~/Pictures"      # 保存先を変える場合
 xresources = true
 notifications = true
+lock_key = true
+# lock_command = "swaylock -c 000000"  # ロックコマンドを差し替える場合
+autostart = true
 ```
 
 ## 確認済み／未確認

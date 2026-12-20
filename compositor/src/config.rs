@@ -30,6 +30,7 @@
 //! lock_key = true            # Super+L でロック（入庫）
 //! lock_command = "swaylock"  # ロックコマンド（差し替え可。既定は黒地・LED橙）
 //!                            # ext-session-lock 対応クライアントであること
+//! autostart = true           # XDG autostart（出庫）: ~/.config/autostart 等
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -216,6 +217,10 @@ pub struct Config {
     /// default is swaylock with a black / LED-orange indicator
     /// (see [`DEFAULT_LOCK_COMMAND`]).
     pub lock_command: String,
+    /// Whether to launch XDG autostart entries （出庫） from
+    /// `$XDG_CONFIG_HOME/autostart` and `$XDG_CONFIG_DIRS/autostart`
+    /// at session start. See `crate::autostart`.
+    pub autostart: bool,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -274,6 +279,7 @@ impl Default for Config {
             notifications: true,
             lock_key: true,
             lock_command: DEFAULT_LOCK_COMMAND.to_string(),
+            autostart: true,
         }
     }
 }
@@ -396,6 +402,11 @@ impl Config {
                     _ => {}
                 },
                 "lock_command" if !value.is_empty() => self.lock_command = value.to_string(),
+                "autostart" => match value {
+                    "true" => self.autostart = true,
+                    "false" => self.autostart = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -437,6 +448,20 @@ mod tests {
         assert!(config.notifications);
         assert!(config.lock_key);
         assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
+        assert!(config.autostart);
+    }
+
+    #[test]
+    fn parses_autostart_key() {
+        let mut config = Config::default();
+        config.parse("autostart = false\n");
+        assert!(!config.autostart);
+        // Invalid values must not clobber the previous one.
+        config.parse("autostart = yes\n");
+        assert!(!config.autostart);
+        config.parse("autostart = true\n");
+        assert!(config.autostart);
+        assert!(config.lock_key);
     }
 
     #[test]

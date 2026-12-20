@@ -38,7 +38,10 @@ Phase 2 の最初としてランチャー（発車。Super+D で発車標風オ�
 フォーカス）を先行実装した（こちらも VM実地確認はこれから）。
 さらに通知（車内放送。`org.freedesktop.Notifications` をシェルで受け、
 右上にカード表示）をローカルで先行実装した（未push・VM実地確認は
-これから）。
+これから）。続いてロック（入庫。Super+L で swaylock）を実装し、
+スクリーンショット上下反転修正とまとめて push 済み（VM再確認は
+これから）。さらに自動起動（出庫。XDG autostart）をローカルで
+先行実装した（未push・VM実地確認はこれから）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを

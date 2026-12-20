@@ -1,6 +1,6 @@
 # Gauge OS 進捗
 
-最終更新: 2026-12-19
+最終更新: 2026-12-20
 
 全体像は「Ubuntu Server の上で動く、鉄道コンセプトの自作デスクトップ環境」。
 作っている部品は主に2つ。
@@ -70,7 +70,8 @@
       `xresources`。ゲスト側手順は VM-CHECKLIST.md §11）
 - [ ] **スクリーンショットの VM 再確認 ← いまここ**（2026-12-20
       VM確認でPNG保存はできたが上下反転を発見。読み戻し後の
-      余分な行反転を外す修正をローカル実装済み・未push。
+      余分な行反転を外す修正を入庫とまとめてpush済み
+      （2026-12-20、commit `2295f06`・Build #12 Success）。
       grim／wlr-screencopyも同じCapture経由で同時に直る想定。
       修正後の上下・色・grimはVM再確認待ち）
 - [x] オーバービュー（編成表）実装（Super+O で全番線のウィンドウを
@@ -80,8 +81,8 @@
       `overview_key = false` で無効化可。state.json にウィンドウ一覧
       （タイトル・app_id・フォーカス・ID）を追加し、選択結果は
       command.json 経由でコンポジタへ返す。ゲスト側手順は
-      VM-CHECKLIST.md §12。2026-12-18 にスクリーンショット確認待ちの
-      先行実装として追加、push 前）
+      VM-CHECKLIST.md §12。2026-12-18 push、commit `07edbbc`・
+      Build #10 Success）
 - [x] オーバービュー（編成表）の VM 実地確認（2026-12-20 西村さん確認。
       Super+O は数字の0ではなくアルファベットのO）
 - [x] 通知（車内放送）実装（シェルが
@@ -92,8 +93,7 @@
       `notifications = false` で無効化可。D-Bus は純 Rust の zbus
       で CI の apt 依存追加なし。他デーモンが名前を持つ場合は
       ログのみでシェル継続。ゲスト側手順は VM-CHECKLIST.md §13。
-      **ローカル実装済み・未push・VM未確認**。スクリーンショット／
-      編成表の確認待ちに依存しない先行実装）
+      2026-12-18 push、commit `ebc54bc`・Build #11 Success）
 - [x] 通知（車内放送）の VM 実地確認（2026-12-20 西村さん確認。
       notify-send でカード表示。libnotify-bin が必要）
 - [x] ロック（入庫）実装（ext-session-lock 対応。Super+L で
@@ -106,11 +106,23 @@
       引き継げる。設定 `lock_key = false` でキー無効化、
       `lock_command` でコマンド差し替え可。winit／udev 両描画
       経路対応。ゲスト側手順は VM-CHECKLIST.md §14。
-      **ローカル実装済み・未push・VM未確認**。スクリーンショット／
-      編成表／車内放送の確認待ちに依存しない先行実装）
-- [ ] ロック（入庫）の VM 実地確認（push 後）
+      スクリーンショット上下反転修正とまとめて2026-12-20 push、
+      commit `2295f06`・Build #12 Success）
+- [ ] ロック（入庫）の VM 実地確認（ゲストに swaylock 導入後、
+      Super+L でロック・パスワード解除）← スクショ再確認とあわせて
+- [x] 自動起動（出庫）実装（XDG autostart 対応。
+      `~/.config/autostart` と `/etc/xdg/autostart` の .desktop を
+      起動時に実行し、同名ファイルはユーザー側が優先
+      （`Hidden=true` でシステム側を無効化可）。`OnlyShowIn` /
+      `NotShowIn`（Gauge 判定）、`TryExec`、`Terminal`、
+      `X-GNOME-Autostart-enabled` / `-Delay` に対応し、
+      `NoDisplay=true` では止めない。コンポジタが起動済みの
+      入力メソッド（fcitx5）の autostart は二重起動しない。
+      設定 `autostart = false` で無効化可。ゲスト側手順は
+      VM-CHECKLIST.md §15。2026-12-20 ローカル実装・未push）
+- [ ] 自動起動（出庫）の VM 実地確認（push後、§15）
 - [ ] 画面共有（portal）、音量・輝度・ネットワーク
-- [ ] 設定ファイル整備、自動起動、greetd ログインセッション
+- [ ] 設定ファイル整備、greetd ログインセッション
 
 ### Phase 3: 独自性 — 未着手
 

@@ -15,6 +15,7 @@
 
 #![allow(irrefutable_let_patterns)]
 
+mod autostart;
 mod backend;
 mod config;
 mod grabs;
@@ -57,6 +58,8 @@ Super+O toggle overview (config: overview_key),
 Super+L lock session / 入庫 (config: lock_key, lock_command; swaylock),
 PrintScreen / Super+Shift+S screenshot to ~/Pictures
 (config: screenshot_key, screenshot_dir),
+XDG autostart entries (~/.config/autostart, /etc/xdg/autostart)
+launch at start (config: autostart),
 Ctrl+Alt+F1..F12 switch VT (udev backend).";
 
 struct Args {
@@ -193,6 +196,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+
+    // XDG autostart （出庫）: launch ~/.config/autostart and
+    // /etc/xdg/autostart entries now that WAYLAND_DISPLAY, DISPLAY
+    // and the input method are ready. The input method's own
+    // autostart entry (fcitx5 ships one) is skipped when we
+    // already started it above, so it never runs twice.
+    if state.config.autostart {
+        let skip_program = if state.config.input_method {
+            state.config.input_method_command.split_whitespace().next()
+        } else {
+            None
+        };
+        let launched = autostart::spawn_autostart(state.config.terminal.as_deref(), skip_program);
+        eprintln!("gauge-comp: autostart （出庫）: {launched} entr(ies) launched");
+    } else {
+        eprintln!("gauge-comp: autostart （出庫） disabled by config");
+    }
 
     // Spawn an initial client, that will run under this compositor
     spawn_initial_client(args.command.as_deref(), state.config.terminal.as_deref());
