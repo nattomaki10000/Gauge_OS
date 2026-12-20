@@ -29,19 +29,13 @@ Phase 1 として、TTYから直接起動する udev/DRM バックエンド
 続いて日本語入力（text-input-v3 + input-method-v2、fcitx5 自動起動）を
 実装し、VMで実地確認済み。さらに XWayland（X11アプリ互換）を実装し、
 VMで実地確認済み。これで Phase 1（MVPコンポジタ）は完了。
-Phase 2 の最初としてランチャー（発車。Super+D で発車標風オーバーレイ、
-.desktop アプリ一覧から検索・起動）を実装し、VMで実地確認済み。
-続いてスクリーンショット（PrintScreen / Super+Shift+S で
-`~/Pictures` へPNG保存、wlr-screencopy 対応で grim も可）を
-実装した（VM実地確認はこれから）。さらにオーバービュー
-（編成表。Super+O で全番線のウィンドウ一覧から選んで転線・
-フォーカス）を先行実装した（こちらも VM実地確認はこれから）。
-さらに通知（車内放送。`org.freedesktop.Notifications` をシェルで受け、
-右上にカード表示）をローカルで先行実装した（未push・VM実地確認は
-これから）。続いてロック（入庫。Super+L で swaylock）を実装し、
-スクリーンショット上下反転修正とまとめて push 済み（VM再確認は
-これから）。さらに自動起動（出庫。XDG autostart）をローカルで
-先行実装した（未push・VM実地確認はこれから）。
+Phase 2 として、ランチャー（発車。Super+D）、スクリーンショット
+（PrintScreen / Super+Shift+S、grim 対応）、オーバービュー
+（編成表。Super+O）、通知（車内放送）、ロック（入庫。Super+L）、
+自動起動（出庫。XDG autostart）を実装し、いずれも VM で
+実地確認済み。さらに発車標バーへの音量・輝度・ネットワーク表示と
+メディアキー対応をローカルで実装した（未push・VM実地確認は
+これから）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを

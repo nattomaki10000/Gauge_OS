@@ -20,6 +20,7 @@ mod backend;
 mod config;
 mod grabs;
 mod handlers;
+mod indicators;
 mod input;
 mod launcher;
 mod lock;
@@ -60,6 +61,8 @@ PrintScreen / Super+Shift+S screenshot to ~/Pictures
 (config: screenshot_key, screenshot_dir),
 XDG autostart entries (~/.config/autostart, /etc/xdg/autostart)
 launch at start (config: autostart),
+volume/brightness media keys (config: media_keys; bar shows
+volume/brightness/network, config: bar_indicators),
 Ctrl+Alt+F1..F12 switch VT (udev backend).";
 
 struct Args {

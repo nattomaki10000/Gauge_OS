@@ -720,6 +720,58 @@ ls /etc/xdg/autostart/ 2>/dev/null
   環境変数（`WAYLAND_DISPLAY` / `DISPLAY`）は起動時のものが渡る想定
 
 
+## 16. 音量・輝度・ネットワーク表示＋メディアキー（Phase 2）
+
+発車標バーの時計左に `VOL 65%` / `BRI 80%` / `NET <IP>` が出る。
+取れない項目は隠れるので、音声・バックライトの無いVMでは
+ネットワークだけ出るのが正常。設定 `bar_indicators = false` で
+表示を、`media_keys = false` で音量・輝度キー処理を止められる。
+
+前提: 新しいアーティファクトで TTY から直接起動（§7と同じ）。
+ゲストの foot で現在の環境を確認する:
+
+```sh
+ls /sys/class/net/ && cat /sys/class/net/*/operstate
+ls /sys/class/backlight/ 2>/dev/null || echo "no backlight"
+which wpctl pactl brightnessctl
+hostname -I
+```
+
+確認:
+
+- [ ] バーの時計左に `NET <hostname -I のIP>` が出る
+      （切断時は暗い `NET --`）
+- [ ] 音量: ゲストに音声がある場合のみ。`wpctl get-volume
+      @DEFAULT_AUDIO_SINK@`（無ければ `pactl get-sink-volume
+      @DEFAULT_SINK@`）の値とバーの `VOL` が一致し、ミュートで
+      暗い `VOL MUTE` になる。音声が無いVMでは `VOL` が出ないのが
+      正常。試すなら `sudo apt install -y --no-install-recommends
+      wireplumber pipewire pipewire-pulse`（wpctl は wireplumber
+      同梱）か `pulseaudio-utils`（pactl）
+- [ ] 輝度: `/sys/class/backlight` がある場合のみ `BRI` が出て
+      値が `brightness / max_brightness` と一致する。無いVMでは
+      出ないのが正常
+- [ ] メディアキー: 音量上げ下げ・ミュート、輝度上げ下げキーを
+      押すと値が5%刻みで変わり、バー表示も追随する（最大1.5秒
+      遅れ）。キーがホストに取られる場合は virt-manager の
+      「キーの送信」や、foot で `wpctl set-volume
+      @DEFAULT_AUDIO_SINK@ 5%+` して表示追随だけ見る
+- [ ] 入庫（Super+L）中も音量・輝度キーが効く
+- [ ] 設定 `bar_indicators = false` で起動し直すと表示が消え、
+      `media_keys = false` ではキーが効かなくなる
+
+うまくいかない場合:
+
+- `NET` が出ない／IPが違う: 上の `ls /sys/class/net/` と
+  operstate、`hostname -I` の出力を記録する
+- `VOL` が出ない: `which wpctl pactl` と
+  `wpctl get-volume @DEFAULT_AUDIO_SINK@` の出力を記録する
+  （サーバー未起動だとエラーになる。その場合は表示なしが正常）
+- 輝度キーが効かない: `which brightnessctl` と
+  `brightnessctl set 5%+` の出力を記録する。brightnessctl が
+  無い場合は sysfs 書込を試すが、権限で失敗することがある
+
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -741,6 +793,7 @@ ls /etc/xdg/autostart/ 2>/dev/null
 | 通知（車内放送）が出ない | §13。起動ログの `車内放送` / `notifications unavailable` の行と、`echo $DBUS_SESSION_BUS_ADDRESS` を記録する |
 | スクリーンショットが撮れない／画像が反転する | §11。ログの `screenshot requested` / `screenshot failed` と、反転した画像自体を記録する。PrintScreen はホストに取られることがあるので Super+Shift+S でも試す |
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
+| 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 

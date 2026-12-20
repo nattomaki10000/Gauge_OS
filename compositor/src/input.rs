@@ -12,7 +12,7 @@ use smithay::{
 
 use smithay::wayland::shell::wlr_layer::Layer;
 
-use crate::state::Compositor;
+use crate::{indicators::MediaAction, state::Compositor};
 
 impl Compositor {
     pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
@@ -31,6 +31,7 @@ impl Compositor {
                     overview: self.config.overview_key,
                     screenshot: self.config.screenshot_key,
                     lock: self.config.lock_key,
+                    media: self.config.media_keys,
                 };
                 // 入庫中はコンポジタのキーバインドをほぼ止める
                 // （VT切替と、クラッシュ復旧用の Super+L だけ）。
@@ -69,6 +70,7 @@ impl Compositor {
                                         keysym,
                                         raw_keysym,
                                         keybinds.lock,
+                                        keybinds.media,
                                     )
                                 } else {
                                     process_keybind(*modifiers, keysym, raw_keysym, keybinds)
@@ -107,6 +109,7 @@ impl Compositor {
                     KeyAction::ToggleOverview => self.toggle_overview(),
                     KeyAction::Screenshot => self.request_screenshot(),
                     KeyAction::Lock => self.spawn_lock(),
+                    KeyAction::Media(action) => crate::indicators::apply_media(action),
                     KeyAction::VtSwitch(vt) => {
                         // Only meaningful on the udev backend; nested runs
                         // have no session and ignore this.
@@ -301,11 +304,35 @@ enum KeyAction {
     /// Super+L: lock the session （入庫） via the lock command.
     /// While defunct (lock client died) this relaunches it.
     Lock,
+    /// Volume / brightness media key (config `media_keys`).
+    Media(MediaAction),
 }
 
 /// xkb keysyms for Ctrl+Alt+F1..F12 (`KEY_XF86Switch_VT_1..=12`).
 const XF86_SWITCH_VT_1: u32 = 0x1008_FE01;
 const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
+
+/// xkb keysyms for the volume/brightness media keys
+/// (`KEY_XF86Audio*` / `KEY_XF86MonBrightness*`).
+const XF86_MON_BRIGHTNESS_UP: u32 = 0x1008_FF02;
+const XF86_MON_BRIGHTNESS_DOWN: u32 = 0x1008_FF03;
+const XF86_AUDIO_LOWER_VOLUME: u32 = 0x1008_FF11;
+const XF86_AUDIO_MUTE: u32 = 0x1008_FF12;
+const XF86_AUDIO_RAISE_VOLUME: u32 = 0x1008_FF13;
+
+/// Media key for a keysym, if it is one. No modifier requirement:
+/// these keys exist only for this, and Fn-combinations arrive as
+/// the plain XF86 keysym.
+fn media_action(keysym: Keysym) -> Option<MediaAction> {
+    Some(match keysym.raw() {
+        XF86_AUDIO_RAISE_VOLUME => MediaAction::VolumeUp,
+        XF86_AUDIO_LOWER_VOLUME => MediaAction::VolumeDown,
+        XF86_AUDIO_MUTE => MediaAction::VolumeMute,
+        XF86_MON_BRIGHTNESS_UP => MediaAction::BrightnessUp,
+        XF86_MON_BRIGHTNESS_DOWN => MediaAction::BrightnessDown,
+        _ => return None,
+    })
+}
 
 /// Compositor keybinds:
 ///
@@ -318,6 +345,7 @@ const XF86_SWITCH_VT_12: u32 = 0x1008_FE0C;
 /// - `Super+O` — toggle the overview （編成表） (if `overview_key`)
 /// - `PrintScreen`, `Super+Shift+S` — screenshot (if `screenshot_key`)
 /// - `Super+L` — lock session （入庫） (if `lock_key`)
+/// - volume/brightness media keys (if `media_keys`)
 /// - `Ctrl+Alt+F1..F12` — switch VT (udev backend only; the keysym is
 ///   produced by xkb when Ctrl+Alt+F<n> is pressed)
 ///
@@ -331,11 +359,14 @@ struct KeybindConfig {
     overview: bool,
     screenshot: bool,
     lock: bool,
+    media: bool,
 }
 
-/// Keybinds while locked （入庫中）: only VT switching (the escape
-/// hatch) and Super+L (relaunch a dead lock client; a no-op while
-/// a locker is alive). Everything else — quit, terminal,
+/// Keybinds while locked （入庫中）: VT switching (the escape
+/// hatch), Super+L (relaunch a dead lock client; a no-op while
+/// a locker is alive), and volume/brightness media keys (they
+/// reveal nothing and adjusting them at the lock screen is
+/// normal desktop behaviour). Everything else — quit, terminal,
 /// workspace switching, screenshots — goes to the lock surface
 /// like any other key, i.e. does nothing there.
 fn process_keybind_locked(
@@ -343,8 +374,11 @@ fn process_keybind_locked(
     keysym: Keysym,
     raw_keysym: Keysym,
     lock_key: bool,
+    media_keys: bool,
 ) -> Option<KeyAction> {
-    if lock_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::l {
+    if media_keys && let Some(action) = media_action(keysym) {
+        Some(KeyAction::Media(action))
+    } else if lock_key && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::l {
         Some(KeyAction::Lock)
     } else if (XF86_SWITCH_VT_1..=XF86_SWITCH_VT_12).contains(&keysym.raw()) {
         Some(KeyAction::VtSwitch(
@@ -361,7 +395,11 @@ fn process_keybind(
     raw_keysym: Keysym,
     keybinds: KeybindConfig,
 ) -> Option<KeyAction> {
-    if modifiers.logo && keysym == Keysym::Return {
+    if keybinds.media
+        && let Some(action) = media_action(keysym)
+    {
+        Some(KeyAction::Media(action))
+    } else if modifiers.logo && keysym == Keysym::Return {
         Some(KeyAction::SpawnTerminal)
     } else if modifiers.logo && modifiers.shift && keysym == Keysym::Q {
         Some(KeyAction::Quit)
@@ -410,6 +448,7 @@ mod tests {
         overview: true,
         screenshot: true,
         lock: true,
+        media: true,
     };
 
     fn mods(logo: bool, shift: bool) -> ModifiersState {
@@ -598,18 +637,18 @@ mod tests {
     fn locked_keybinds_only_allow_vt_switch_and_relock() {
         // Super+L still works (recovery if the locker died).
         assert_eq!(
-            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, true),
+            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, true, true),
             Some(KeyAction::Lock)
         );
         // ...unless the keybind is disabled by config.
         assert_eq!(
-            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, false),
+            process_keybind_locked(mods(true, false), Keysym::l, Keysym::l, false, true),
             None
         );
         // VT switch (Ctrl+Alt+F2 keysym) always works: escape hatch.
         let vt2 = Keysym::new(XF86_SWITCH_VT_1 + 1);
         assert_eq!(
-            process_keybind_locked(mods(false, false), vt2, vt2, false),
+            process_keybind_locked(mods(false, false), vt2, vt2, false, true),
             Some(KeyAction::VtSwitch(2))
         );
         // Quit / terminal / workspace / screenshot / launcher /
@@ -626,11 +665,53 @@ mod tests {
             (mods(true, false), Keysym::t, Keysym::t),
         ] {
             assert_eq!(
-                process_keybind_locked(modifiers, keysym, raw, true),
+                process_keybind_locked(modifiers, keysym, raw, true, true),
                 None,
                 "locked keybind leaked for {keysym:?}"
             );
         }
+    }
+
+    #[test]
+    fn media_keys_can_be_disabled_and_work_while_locked() {
+        let vol_up = Keysym::new(XF86_AUDIO_RAISE_VOLUME);
+        let mute = Keysym::new(XF86_AUDIO_MUTE);
+        let bright_down = Keysym::new(XF86_MON_BRIGHTNESS_DOWN);
+        assert_eq!(
+            process_keybind(mods(false, false), vol_up, vol_up, ALL_KEYS),
+            Some(KeyAction::Media(MediaAction::VolumeUp))
+        );
+        assert_eq!(
+            process_keybind(mods(false, false), mute, mute, ALL_KEYS),
+            Some(KeyAction::Media(MediaAction::VolumeMute))
+        );
+        assert_eq!(
+            process_keybind(mods(false, false), bright_down, bright_down, ALL_KEYS),
+            Some(KeyAction::Media(MediaAction::BrightnessDown))
+        );
+        // Disabled by config: keys go to the client.
+        assert_eq!(
+            process_keybind(
+                mods(false, false),
+                vol_up,
+                vol_up,
+                KeybindConfig {
+                    media: false,
+                    ..ALL_KEYS
+                }
+            ),
+            None
+        );
+        // While locked, media keys still work (documented choice),
+        // unless disabled.
+        assert_eq!(
+            process_keybind_locked(mods(false, false), vol_up, vol_up, true, true),
+            Some(KeyAction::Media(MediaAction::VolumeUp))
+        );
+        assert_eq!(
+            process_keybind_locked(mods(false, false), vol_up, vol_up, true, false),
+            None
+        );
     }
 
     #[test]

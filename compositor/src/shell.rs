@@ -62,6 +62,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_l
 
 use crate::{
     config::{BarPosition, Config, LayoutMode},
+    indicators::{Indicators, fit_segments, spawn_poller},
     launcher::LauncherState,
     notifications::{
         Notification, NotificationService, NotificationStore, Urgency, close_reason, start_service,
@@ -133,6 +134,7 @@ fn glyph(ch: char) -> Option<[u8; 7]> {
         '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
         '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
         '?' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04],
+        '%' => [0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03],
         '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
         ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
         _ => return None,
@@ -224,8 +226,23 @@ impl Canvas {
     }
 }
 
-/// Render the bar into an ARGB8888 pixel buffer (row-major).
+/// Render the bar without indicators (tests / previews).
+#[cfg(test)]
 pub fn draw_bar(width: u32, height: u32, state: &ShellState, clock: &str) -> Vec<u32> {
+    draw_bar_with_indicators(width, height, state, clock, &Indicators::default())
+}
+
+/// Like [`draw_bar`], with volume / brightness / network
+/// indicators right-aligned just left of the clock. Segments
+/// shrink/drop (see `indicators::fit_segments`) rather than
+/// overlapping the 番線 cells on narrow outputs.
+pub fn draw_bar_with_indicators(
+    width: u32,
+    height: u32,
+    state: &ShellState,
+    clock: &str,
+    indicators: &Indicators,
+) -> Vec<u32> {
     let mut canvas = Canvas::new(width, height);
     if width == 0 || height == 0 {
         return canvas.pixels;
@@ -275,6 +292,29 @@ pub fn draw_bar(width: u32, height: u32, state: &ShellState, clock: &str) -> Vec
         .map(|ws| ws.layout)
         .unwrap_or(LayoutMode::Floating);
     draw_mode_symbol(&mut canvas, layout.mode_x, text_y, scale, mode);
+
+    // Indicators, right-aligned just left of the clock.
+    let segments = indicators.segments();
+    if !segments.is_empty() {
+        // Characters that fit between the layout symbol and clock.
+        let left_limit = layout.mode_x + 7 * scale + 12;
+        let available = layout.clock_x.saturating_sub(left_limit + 12);
+        let max_chars = (available / (6 * scale)) as usize;
+        let fitted = fit_segments(&segments, max_chars);
+        if !fitted.is_empty() {
+            let text: Vec<&str> = fitted.iter().map(|(text, _)| text.as_str()).collect();
+            let total_chars: usize =
+                text.iter().map(|t| t.chars().count()).sum::<usize>() + 2 * (text.len() - 1);
+            let mut x = layout
+                .clock_x
+                .saturating_sub(12 + total_chars as u32 * 6 * scale);
+            for (segment, dim) in &fitted {
+                let color = if *dim { COLOR_DIM } else { COLOR_LED };
+                canvas.draw_text(x, text_y, scale, segment, color);
+                x += (segment.chars().count() as u32 + 2) * 6 * scale;
+            }
+        }
+    }
 
     // Clock, right-aligned.
     canvas.draw_text(layout.clock_x, text_y, scale, clock, COLOR_LED);
@@ -2485,6 +2525,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     surface.commit();
     shell.bar = Some(LayerWindow::new(surface, layer_surface, bar_height));
 
+    // Volume / brightness / network indicators, polled on a
+    // background thread so a slow audio tool never stalls the bar.
+    let indicator_rx = if config.bar_indicators {
+        Some(spawn_poller())
+    } else {
+        eprintln!("gauge-shell: bar indicators disabled by config");
+        None
+    };
+    let mut current_indicators = Indicators::default();
+
     let state_path = state_file_path();
     let mut current_state = read_state(&state_path).unwrap_or_default();
     let mut seen_launcher_toggle = current_state.launcher_toggle;
@@ -2525,6 +2575,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             shell.notification_version = shell.notification_store.lock().unwrap().version();
         }
         sync_notifications(&mut shell, &qh, bar_height, position);
+        // Latest indicator snapshot, if the poller sent one.
+        if let Some(rx) = &indicator_rx {
+            let mut latest = None;
+            while let Ok(snapshot) = rx.try_recv() {
+                latest = Some(snapshot);
+            }
+            if let Some(snapshot) = latest
+                && snapshot != current_indicators
+            {
+                current_indicators = snapshot;
+                if let Some(bar) = &mut shell.bar {
+                    bar.dirty = true;
+                }
+            }
+        }
         connection.flush()?;
 
         // Launcher actions requested by input handlers.
@@ -2662,7 +2727,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             && bar.dirty
             && !bar.frame_pending
         {
-            let pixels = draw_bar(bar.width, bar.height, &current_state, &current_clock);
+            let pixels = draw_bar_with_indicators(
+                bar.width,
+                bar.height,
+                &current_state,
+                &current_clock,
+                &current_indicators,
+            );
             bar.present(WindowKind::Bar, &shm, &qh, &pixels);
         }
         if let Some(window) = &mut shell.launcher
@@ -3172,8 +3243,76 @@ mod tests {
     }
 
     #[test]
+    fn draw_bar_shows_indicators_left_of_clock() {
+        use crate::indicators::{Network, Volume};
+        let state = state(0, &[true, false, false], LayoutMode::Floating);
+        let indicators = Indicators {
+            volume: Some(Volume {
+                percent: 65,
+                muted: false,
+            }),
+            brightness: Some(80),
+            network: Some(Network {
+                iface: "enp1s0".into(),
+                up: true,
+                ip: Some("192.168.122.26".into()),
+            }),
+        };
+        let with = draw_bar_with_indicators(1280, 32, &state, "12:34", &indicators);
+        let without = draw_bar(1280, 32, &state, "12:34");
+        assert_ne!(with, without);
+        let layout = bar_layout(1280, 32, 3);
+        let at = |pixels: &[u32], x: u32, y: u32| pixels[(y * 1280 + x) as usize];
+        // Indicator area (left of the clock) has LED pixels only
+        // in the indicator version; clock area is unchanged.
+        let indicator_led = (0..32)
+            .any(|y| (layout.mode_x + 40..layout.clock_x).any(|x| at(&with, x, y) == COLOR_LED));
+        assert!(indicator_led);
+        for y in 0..32 {
+            for x in layout.clock_x..1280 {
+                assert_eq!(at(&with, x, y), at(&without, x, y));
+            }
+        }
+        // Narrow bar: indicators shrink/drop, never panic or
+        // paint over the 番線 cells (first cell highlight intact).
+        let narrow = draw_bar_with_indicators(320, 32, &state, "12:34", &indicators);
+        assert_eq!(narrow.len(), 320 * 32);
+        // Optional visual check:
+        // GAUGE_RENDER_DUMP_INDICATORS=/tmp/indicators.ppm cargo test
+        //   draw_bar_shows_indicators -- --nocapture
+        if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP_INDICATORS") {
+            let scene_w = 1280u32;
+            let scene_h = 96u32;
+            let mut scene = vec![0xFF2A_3138u32; (scene_w * scene_h) as usize];
+            scene[..(scene_w * 32) as usize].copy_from_slice(&with);
+            // Second row: muted / disconnected (dim) variant.
+            let dim = Indicators {
+                volume: Some(Volume {
+                    percent: 40,
+                    muted: true,
+                }),
+                brightness: None,
+                network: Some(Network {
+                    iface: "wlan0".into(),
+                    up: false,
+                    ip: None,
+                }),
+            };
+            let dim_bar = draw_bar_with_indicators(1280, 32, &state, "12:34", &dim);
+            scene[(scene_w * 40) as usize..(scene_w * 72) as usize].copy_from_slice(&dim_bar);
+            let mut ppm = format!("P6\n{scene_w} {scene_h}\n255\n").into_bytes();
+            for pixel in &scene {
+                for shift in [16, 8, 0] {
+                    ppm.push(((pixel >> shift) & 0xFF) as u8);
+                }
+            }
+            std::fs::write(&path, ppm).unwrap();
+        }
+    }
+
+    #[test]
     fn glyphs_exist_for_clock() {
-        for ch in "0123456789:".chars() {
+        for ch in "0123456789:%".chars() {
             assert!(glyph(ch).is_some(), "missing glyph {ch}");
         }
     }

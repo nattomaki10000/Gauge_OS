@@ -251,6 +251,23 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   入力メソッド（fcitx5）のエントリは二重起動しない。
   設定 `autostart = false` で無効化できる（手順は
   [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §15）
+- **音量・輝度・ネットワーク表示＋メディアキー**: 発車標バーの
+  時計左に `VOL 65%` / `BRI 80%` / `NET 192.168.122.26` を
+  LED橙で表示する（ミュート・切断は暗く表示）。音量は
+  `wpctl get-volume`（WirePlumber）→ `pactl`（PulseAudio）の順で
+  読み、輝度は `/sys/class/backlight`、ネットワークは
+  `/sys/class/net` の operstate と IPv4 アドレス。取れない項目は
+  隠れる（音声サーバーやバックライトの無いVMではネットワーク
+  だけ出る）。シェルが別スレッドで1.5秒ごとにポーリングする。
+  音量・輝度キー（XF86AudioRaise/Lower/Mute、
+  XF86MonBrightnessUp/Down）はコンポジタが処理し、5%刻みで
+  wpctl/pactl、brightnessctl（無ければ sysfs 書込を試行）で
+  変更する。入庫（ロック）中もメディアキーは有効。設定
+  `bar_indicators = false` で表示を、`media_keys = false` で
+  キー処理を無効化できる（手順は
+  [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §16）。ゲスト側は
+  音量に wireplumber（wpctl）か pulseaudio-utils（pactl）、
+  輝度に brightnessctl があると確実（無くても表示の一部は出る）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `fullscreen`）、`backend`
@@ -271,7 +288,9 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `notifications`（車内放送 D-Bus サービス、デフォルト有効）、
   `lock_key`（Super+L ロック、デフォルト有効）、
   `lock_command`（デフォルトは swaylock 黒地・LED橙）、
-  `autostart`（XDG autostart、デフォルト有効）を読む。
+  `autostart`（XDG autostart、デフォルト有効）、
+  `bar_indicators`（音量・輝度・ネットワーク表示、デフォルト有効）、
+  `media_keys`（音量・輝度キー処理、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）

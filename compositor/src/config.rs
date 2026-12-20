@@ -31,6 +31,8 @@
 //! lock_command = "swaylock"  # ロックコマンド（差し替え可。既定は黒地・LED橙）
 //!                            # ext-session-lock 対応クライアントであること
 //! autostart = true           # XDG autostart（出庫）: ~/.config/autostart 等
+//! bar_indicators = true      # 発車標バーに音量・輝度・ネットワーク表示
+//! media_keys = true          # 音量・輝度キー（XF86Audio*/XF86MonBrightness*）
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -221,6 +223,18 @@ pub struct Config {
     /// `$XDG_CONFIG_HOME/autostart` and `$XDG_CONFIG_DIRS/autostart`
     /// at session start. See `crate::autostart`.
     pub autostart: bool,
+    /// Whether the bar shows volume / brightness / network
+    /// indicators left of the clock. Each indicator hides itself
+    /// when unavailable (no audio server, no backlight, ...).
+    /// See `crate::indicators`. Only the built-in shell shows
+    /// them — an external `shell_command` replaces it entirely.
+    pub bar_indicators: bool,
+    /// Whether the compositor handles volume/brightness media
+    /// keys (XF86AudioRaiseVolume etc.) itself, via wpctl/pactl
+    /// and brightnessctl/sysfs. When false the keys go to the
+    /// focused client like any other key. Media keys also work
+    /// while locked （入庫中） when enabled.
+    pub media_keys: bool,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -280,6 +294,8 @@ impl Default for Config {
             lock_key: true,
             lock_command: DEFAULT_LOCK_COMMAND.to_string(),
             autostart: true,
+            bar_indicators: true,
+            media_keys: true,
         }
     }
 }
@@ -407,6 +423,16 @@ impl Config {
                     "false" => self.autostart = false,
                     _ => {}
                 },
+                "bar_indicators" => match value {
+                    "true" => self.bar_indicators = true,
+                    "false" => self.bar_indicators = false,
+                    _ => {}
+                },
+                "media_keys" => match value {
+                    "true" => self.media_keys = true,
+                    "false" => self.media_keys = false,
+                    _ => {}
+                },
                 _ => {}
             }
         }
@@ -449,6 +475,8 @@ mod tests {
         assert!(config.lock_key);
         assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
         assert!(config.autostart);
+        assert!(config.bar_indicators);
+        assert!(config.media_keys);
     }
 
     #[test]
@@ -461,7 +489,25 @@ mod tests {
         assert!(!config.autostart);
         config.parse("autostart = true\n");
         assert!(config.autostart);
+        assert!(config.bar_indicators);
+        assert!(config.media_keys);
         assert!(config.lock_key);
+    }
+
+    #[test]
+    fn parses_indicator_and_media_keys() {
+        let mut config = Config::default();
+        config.parse("bar_indicators = false\nmedia_keys = false\n");
+        assert!(!config.bar_indicators);
+        assert!(!config.media_keys);
+        // Invalid values must not clobber the previous ones.
+        config.parse("bar_indicators = yes\nmedia_keys = yes\n");
+        assert!(!config.bar_indicators);
+        assert!(!config.media_keys);
+        config.parse("bar_indicators = true\nmedia_keys = true\n");
+        assert!(config.bar_indicators);
+        assert!(config.media_keys);
+        assert!(config.autostart);
     }
 
     #[test]

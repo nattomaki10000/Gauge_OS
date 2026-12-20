@@ -68,12 +68,8 @@
       `screenshot_dir`。あわせて XWayland 起動後の
       `xrdb -merge ~/.Xresources` 自動実行を追加、設定
       `xresources`。ゲスト側手順は VM-CHECKLIST.md §11）
-- [ ] **スクリーンショットの VM 再確認 ← いまここ**（2026-12-20
-      VM確認でPNG保存はできたが上下反転を発見。読み戻し後の
-      余分な行反転を外す修正を入庫とまとめてpush済み
-      （2026-12-20、commit `2295f06`・Build #12 Success）。
-      grim／wlr-screencopyも同じCapture経由で同時に直る想定。
-      修正後の上下・色・grimはVM再確認待ち）
+- [x] スクリーンショットの VM 再確認（2026-12-20 西村さん確認。
+      上下反転修正後、問題なし）
 - [x] オーバービュー（編成表）実装（Super+O で全番線のウィンドウを
       番線ごとに一覧表示、上下/左右/Tab・クリックで選択、Enter で
       その番線へ転線してフォーカス、Esc/Super+O で閉じる。空の番線も
@@ -108,8 +104,8 @@
       経路対応。ゲスト側手順は VM-CHECKLIST.md §14。
       スクリーンショット上下反転修正とまとめて2026-12-20 push、
       commit `2295f06`・Build #12 Success）
-- [ ] ロック（入庫）の VM 実地確認（ゲストに swaylock 導入後、
-      Super+L でロック・パスワード解除）← スクショ再確認とあわせて
+- [x] ロック（入庫）の VM 実地確認（2026-12-20 西村さん確認。
+      Super+L でロックできた）
 - [x] 自動起動（出庫）実装（XDG autostart 対応。
       `~/.config/autostart` と `/etc/xdg/autostart` の .desktop を
       起動時に実行し、同名ファイルはユーザー側が優先
@@ -119,9 +115,22 @@
       `NoDisplay=true` では止めない。コンポジタが起動済みの
       入力メソッド（fcitx5）の autostart は二重起動しない。
       設定 `autostart = false` で無効化可。ゲスト側手順は
-      VM-CHECKLIST.md §15。2026-12-20 ローカル実装・未push）
-- [ ] 自動起動（出庫）の VM 実地確認（push後、§15）
-- [ ] 画面共有（portal）、音量・輝度・ネットワーク
+      VM-CHECKLIST.md §15。2026-12-20 push、commit `876f3a0`・
+      Build #13 Success）
+- [x] 自動起動（出庫）の VM 実地確認（2026-12-20 西村さん確認。
+      ~/.config/autostart の xclock が自動起動）
+- [x] 音量・輝度・ネットワーク表示＋メディアキー実装（発車標バーの
+      時計左に `VOL 65%` / `BRI 80%` / `NET <IP>` を表示。音量は
+      wpctl→pactl、輝度は `/sys/class/backlight`、ネットワークは
+      `/sys/class/net` の operstate＋IPv4。取れない項目は隠れるので
+      音声・バックライトの無いVMではネットワークだけ出る想定。
+      シェルが別スレッドで1.5秒ごとにポーリング。音量・輝度キーは
+      コンポジタが処理し（wpctl/pactl、brightnessctl→sysfs書込、
+      5%刻み、入庫中も有効）、設定 `bar_indicators = false` /
+      `media_keys = false` で無効化可。ゲスト側手順は
+      VM-CHECKLIST.md §16。2026-12-20 ローカル実装・未push）
+- [ ] 音量・輝度・ネットワーク表示の VM 実地確認（push後、§16）
+- [ ] 画面共有（portal）
 - [ ] 設定ファイル整備、greetd ログインセッション
 
 ### Phase 3: 独自性 — 未着手
