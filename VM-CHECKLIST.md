@@ -805,8 +805,14 @@ PipeWire/WirePlumber のユーザーサービスを enable して、
 環境変数の export と linux-dmabuf グローバルは起動時に行う）。
 起動ログに次が出ること:
 
-- `linux-dmabuf global (N linear formats, screencopy dmabuf on)`
+- `renderer dmabuf formats: N reported (...; Xrgb8888: ...), M linear advertised [...]`
+  （レンダラが implicit modifier（`Invalid`）しか報告しなくても、
+  linear 版を合成して広告する。virtio-gpu/Mesa 向け）
+- `linux-dmabuf global (M linear formats, screencopy dmabuf on)`
 - `portal session environment exported (WAYLAND_DISPLAY DISPLAY ...)`
+- `portal services restarted (xdg-desktop-portal-wlr.service xdg-desktop-portal.service)`
+  （環境変数 export 後、古い環境や `failed` 状態の portal を
+  reset-failed＋再起動する。`portal = false` のときはしない）
 
 確認（軽い順）:
 
@@ -842,9 +848,16 @@ PipeWire/WirePlumber のユーザーサービスを enable して、
   `journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr -n 100`
   と gauge-comp のログ（dmabuf / screencopy の行）を記録する
 - `linux-dmabuf global` が出ない、または
-  `no linear dmabuf formats`: レンダラが linear フォーマットを
-  報告していない。起動ログ全体を記録する（この場合は shm 経路に
+  `no linear or implicit dmabuf formats`: レンダラが linear も
+  implicit も報告していない。`renderer dmabuf formats:` の行と
+  起動ログ全体を記録する（この場合は shm 経路に
   フォールバックするが、portal-wlr の shm は環境によって壊れる）
+- portal-wlr が `Compositor supports neither ext_image_copy_capture
+  or wlr_screencopy!` で落ちる: screencopy だけでなく
+  `zwp_linux_dmabuf_v1` が無い場合も同じ文面になる。
+  `WAYLAND_DISPLAY=wayland-N wayland-info | grep interface` で
+  `zwlr_screencopy_manager_v1` と `zwp_linux_dmabuf_v1` の両方と、
+  起動ログの `renderer dmabuf formats:` 行を記録する
 - 映像が上下反転・色化け: その画面の写真と、使ったアプリ
   （Firefox/OBS）とバージョンを記録する
 - portal が gtk 等の別バックエンドを選ぶ:
@@ -852,7 +865,10 @@ PipeWire/WirePlumber のユーザーサービスを enable して、
   `echo $XDG_CURRENT_DESKTOP`（foot と
   `systemctl --user show-environment` の両方）を記録する。
   設定を変えたら
-  `systemctl --user restart xdg-desktop-portal xdg-desktop-portal-wlr`
+  `systemctl --user reset-failed xdg-desktop-portal-wlr xdg-desktop-portal`
+  のうえで
+  `systemctl --user restart xdg-desktop-portal-wlr xdg-desktop-portal`
+  （gauge-comp 起動時にも自動で同じことをする）
 - PipeWire が動いていない:
   `systemctl --user status pipewire wireplumber` の出力を記録する
 

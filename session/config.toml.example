@@ -1,0 +1,113 @@
+# Gauge OS 設定サンプル（全キー網羅）
+#
+# 使い方:
+#   1. このファイルを ~/.config/gauge/config.toml にコピーする
+#      （$XDG_CONFIG_HOME を設定している場合は $XDG_CONFIG_HOME/gauge/config.toml）
+#   2. 必要な行だけ書き換える。書かなかったキーは既定値のまま。
+#   3. `gauge-comp --check-config`（設定点検）で、実効設定と
+#      警告（未知キー・不正値・空文字など、行番号付き）を確認できる。
+#      警告があっても起動は止まらず、該当行だけ無視される。
+#
+# 書き方の約束:
+#   - 1行に1キー、`key = value` の形。セクション見出し（[section]）は未対応。
+#   - `#` から行末まではコメント。文字列の中でも `#` はコメント開始になるため、
+#     色指定などに `#` を含めないこと（例: swaylock の色は ff8c00 と書く）。
+#   - 真偽値は true / false のみ（yes / on / 1 は不正値として警告になる）。
+#   - 文字列は "..." で囲む。コマンド系は空白で分割して実行され、
+#     シェルのクォートやパイプは使えない。
+#   - このサンプルをそのままコピーしても既定値と変わらない
+#     （未設定が既定のキーはコメントアウトしてある）。
+
+# ---- 基本 ----
+
+# Super+Return で起動するターミナル。
+# 未設定の場合は $TERMINAL → foot → weston-terminal の順に探す。
+# terminal = "foot"
+
+# 新しい番線（ワークスペース）の初期レイアウト。
+# "floating"（普通）| "tiling"（編成）| "fullscreen"（特急）
+default_layout = "floating"
+
+# 表示・入力バックエンド。"auto" | "winit" | "udev"
+# auto はホストセッション内なら winit、TTY 直接なら udev。
+# CLI の --backend が優先される。
+backend = "auto"
+
+# 番線（ワークスペース）の数。1..=16 の範囲外はクランプされる。
+workspaces = 9
+
+# Super+T でレイアウト循環切替（普通→編成→特急）を有効にするか。
+layout_cycle_key = true
+
+# ---- 発車標バー（シェル） ----
+
+# 発車標バーを子プロセスとして自動起動するか。
+shell = true
+
+# 内蔵シェル（gauge-comp shell）の代わりに使う外部シェルコマンド。
+# 未設定の場合は内蔵シェル。外部シェルでは通知（車内放送）や
+# バーのインジケーターは内蔵シェルのものが使われない。
+# shell_command = "my-shell --flag"
+
+# 発車標バーの高さ（論理ピクセル）。16..=128 の範囲外はクランプされる。
+bar_height = 32
+
+# 発車標バーの位置。"top" | "bottom"
+bar_position = "top"
+
+# バーに音量・輝度・ネットワークのインジケーターを表示するか。
+# 取得できない項目は自動で隠れる。内蔵シェルのみ有効。
+bar_indicators = true
+
+# 通知（車内放送）: org.freedesktop.Notifications を内蔵シェルで受けるか。
+notifications = true
+
+# ---- 日本語入力・互換 ----
+
+# 入力メソッド（fcitx5）を自動起動するか。日本語入力に必要。
+input_method = true
+
+# 入力メソッドのコマンド（差し替え可）。
+input_method_command = "fcitx5"
+
+# XWayland（X11 アプリ互換）を起動するか。
+xwayland = true
+
+# XWayland 起動後に xrdb -merge ~/.Xresources を実行するか
+# （ファイルと xrdb の両方がある場合のみ）。
+xresources = true
+
+# ---- キー・機能 ----
+
+# Super+D でランチャー（発車）を開閉するか。
+launcher_key = true
+
+# Super+O でオーバービュー（編成表）を開閉するか。
+overview_key = true
+
+# PrintScreen / Super+Shift+S でスクリーンショットを撮るか。
+screenshot_key = true
+
+# スクリーンショット PNG の保存先。未設定の場合は ~/Pictures。
+# 先頭の ~/ は展開される。
+# screenshot_dir = "~/Pictures"
+
+# Super+L でロック（入庫）するか。
+# 無効にしても、別の方法で起動した ext-session-lock クライアントは使える。
+lock_key = true
+
+# ロックコマンド（差し替え可）。ext-session-lock 対応クライアントであること。
+# 既定は Gauge 色（黒地・LED 橙）の swaylock。短くするなら例えば
+# lock_command = "swaylock" でもよい。
+lock_command = "swaylock --color 000000 --inside-color 0a0a0a --ring-color ff8c00 --text-color ff8c00 --key-hl-color ffd23f --bs-hl-color ff3333 --separator-color 000000 --line-color 000000 --inside-ver-color 0a0a0a --ring-ver-color 2ecc71 --text-ver-color 2ecc71 --line-ver-color 000000 --inside-wrong-color 1a0000 --ring-wrong-color ff3333 --text-wrong-color ff3333 --line-wrong-color 000000 --inside-clear-color 0a0a0a --ring-clear-color ff8c00 --text-clear-color ff8c00 --line-clear-color 000000 --indicator-radius 90 --indicator-thickness 8 --show-failed-attempts"
+
+# XDG autostart（出庫）: ~/.config/autostart 等のエントリを起動するか。
+autostart = true
+
+# 音量・輝度のメディアキー（XF86Audio* / XF86MonBrightness*）を
+# コンポジタが処理するか。false の場合はフォーカス中のアプリに渡る。
+media_keys = true
+
+# 画面共有（xdg-desktop-portal）連携を有効にするか。
+# false でも grim 形式のスクリーンキャプチャは使える。
+portal = true

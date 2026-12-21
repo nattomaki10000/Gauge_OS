@@ -43,12 +43,20 @@ const USAGE: &str = "\
 gauge-comp — Gauge OS compositor
 
 Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
+       gauge-comp --check-config
        gauge-comp shell   run the shell （発車標バー/発車/編成表/車内放送;
                           spawned by the compositor)
 
   --backend <name>  auto (default): winit inside a host session
                     (WAYLAND_DISPLAY/DISPLAY set), udev/DRM on a TTY.
                     Overrides `backend` in ~/.config/gauge/config.toml.
+  --check-config    設定点検: print the config file location
+                    (~/.config/gauge/config.toml), the effective
+                    settings and any warnings (unknown keys, invalid
+                    values; with line numbers), then exit without
+                    starting the compositor. Exit status is 0 when
+                    there are no warnings, 1 otherwise.
+                    Sample: session/config.toml.example
   -c, --command     initial client to launch (default: a terminal)
   -h, --help        show this help
 
@@ -71,17 +79,26 @@ Ctrl+Alt+F1..F12 switch VT (udev backend).";
 struct Args {
     backend: Option<BackendChoice>,
     command: Option<Vec<String>>,
+    check_config: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
+    parse_args_from(std::env::args().skip(1))
+}
+
+fn parse_args_from<I: IntoIterator<Item = String>>(args: I) -> Result<Args, String> {
     let mut backend = None;
     let mut command = None;
-    let mut args = std::env::args().skip(1);
+    let mut check_config = false;
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-h" | "--help" => {
                 println!("{USAGE}");
                 std::process::exit(0);
+            }
+            "--check-config" => {
+                check_config = true;
             }
             "--backend" => {
                 let value = args
@@ -108,7 +125,51 @@ fn parse_args() -> Result<Args, String> {
             other => return Err(format!("unknown argument {other:?}\n\n{USAGE}")),
         }
     }
-    Ok(Args { backend, command })
+    if check_config && command.is_some() {
+        return Err("--check-config cannot be combined with -c/--command".to_string());
+    }
+    Ok(Args {
+        backend,
+        command,
+        check_config,
+    })
+}
+
+/// `gauge-comp --check-config` （設定点検）: report the config file
+/// location, the effective settings and every warning, without
+/// starting the compositor. Returns the process exit code
+/// (0 = no warnings, 1 = warnings present). A `--backend` given
+/// alongside is reflected in the effective settings.
+fn run_check_config(backend_override: Option<BackendChoice>) -> i32 {
+    let mut loaded = config::Config::load_detailed();
+    if let Some(backend) = backend_override {
+        loaded.config.backend = backend;
+        println!("注: backend は --backend で上書きされています");
+    }
+    println!("{}", loaded.report());
+    loaded.exit_code()
+}
+
+/// Log config warnings at normal startup, in the same style as the
+/// other `gauge-comp:` startup lines. The compositor itself loads
+/// the config again in `Compositor::new`; this pass only surfaces
+/// the warnings once, before anything else starts.
+fn log_config_warnings() {
+    let loaded = config::Config::load_detailed();
+    let path = loaded
+        .path
+        .as_deref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "(config path unknown)".to_string());
+    for warning in &loaded.warnings {
+        eprintln!("gauge-comp: config warning: {path}: {warning}");
+    }
+    if !loaded.warnings.is_empty() {
+        eprintln!(
+            "gauge-comp: {} config warning(s); run `gauge-comp --check-config` for details",
+            loaded.warnings.len()
+        );
+    }
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -120,6 +181,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let args = parse_args().map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+
+    // 設定点検: report and exit without starting the compositor.
+    if args.check_config {
+        std::process::exit(run_check_config(args.backend));
+    }
+
+    log_config_warnings();
 
     let mut event_loop: EventLoop<Compositor> = EventLoop::try_new()?;
     let display: Display<Compositor> = Display::new()?;
@@ -382,5 +450,45 @@ fn spawn_input_method(input_method_command: &str) -> Option<u32> {
             );
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Result<Args, String> {
+        parse_args_from(argv.iter().map(|arg| arg.to_string()))
+    }
+
+    #[test]
+    fn check_config_flag_is_parsed() {
+        let args = parse(&["--check-config"]).unwrap();
+        assert!(args.check_config);
+        assert!(args.backend.is_none());
+        assert!(args.command.is_none());
+
+        let args = parse(&["--backend", "udev", "--check-config"]).unwrap();
+        assert!(args.check_config);
+        assert_eq!(args.backend, Some(BackendChoice::Udev));
+    }
+
+    #[test]
+    fn check_config_rejects_command_and_unknown_args() {
+        assert!(parse(&["--check-config", "-c", "foot"]).is_err());
+        assert!(parse(&["--check-conf"]).is_err());
+        assert!(parse(&["--backend", "bogus", "--check-config"]).is_err());
+    }
+
+    #[test]
+    fn normal_args_still_parse() {
+        let args = parse(&[]).unwrap();
+        assert!(!args.check_config);
+        let args = parse(&["--backend=winit", "-c", "foot", "--flag"]).unwrap();
+        assert_eq!(args.backend, Some(BackendChoice::Winit));
+        assert_eq!(
+            args.command.as_deref(),
+            Some(["foot".to_string(), "--flag".to_string()].as_slice())
+        );
     }
 }

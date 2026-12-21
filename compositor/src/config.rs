@@ -7,8 +7,17 @@
 //! lives in `~/.config/gauge/config.toml`; the compositor must run with
 //! sensible defaults when the file does not exist.
 //!
-//! This stub intentionally parses only a few keys with a tiny hand-rolled
-//! parser (no extra dependency yet):
+//! This stub intentionally parses the keys below with a tiny hand-rolled
+//! parser (no extra dependency yet). Unknown keys and invalid values
+//! never prevent startup: the offending line is ignored (the previous
+//! value is kept) and collected as a [`ConfigWarning`] with its line
+//! number. Normal startup logs those warnings, and
+//! `gauge-comp --check-config` （設定点検） prints the config file
+//! location, the effective settings and every warning, exiting
+//! non-zero when there is at least one. A commented sample covering
+//! every key lives in `session/config.toml.example` at the repository
+//! root; a test parses it and requires zero warnings, so the sample
+//! cannot drift from the parser.
 //!
 //! ```toml
 //! # ~/.config/gauge/config.toml
@@ -18,6 +27,9 @@
 //! workspaces = 9             # 番線の数 (1..=16 にクランプ)
 //! layout_cycle_key = true    # Super+T でレイアウト循環切替を有効にするか
 //! shell = true               # 発車標バーの自動起動
+//! shell_command = "my-shell" # 外部シェル（未指定は内蔵 gauge-comp shell）
+//! bar_height = 32            # 発車標バーの高さ px (16..=128 にクランプ)
+//! bar_position = "top"       # "top" | "bottom"
 //! input_method = true        # fcitx5（日本語入力）の自動起動
 //! input_method_command = "fcitx5"  # 入力メソッドのコマンド（差し替え可）
 //! xwayland = true            # XWayland（X11アプリ互換）の自動起動
@@ -116,6 +128,15 @@ impl BackendChoice {
             "winit" => Some(Self::Winit),
             "udev" => Some(Self::Udev),
             _ => None,
+        }
+    }
+
+    /// Config / log name of the backend choice.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Winit => "winit",
+            Self::Udev => "udev",
         }
     }
 }
@@ -309,30 +330,272 @@ impl Default for Config {
     }
 }
 
-impl Config {
-    /// Load `~/.config/gauge/config.toml` if present; defaults otherwise.
-    /// Parse errors never prevent startup — unknown/invalid lines are ignored.
-    pub fn load() -> Self {
-        let mut config = Config::default();
-        let Some(path) = config_path() else {
-            return config;
-        };
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return config;
-        };
-        config.parse(&text);
-        config
+/// Every key the parser understands, in the order used by the sample
+/// config (`session/config.toml.example`) and by
+/// [`Config::summary_lines`]. A test checks that the sample covers
+/// exactly these keys, so adding a field means adding it here, to the
+/// sample and to the summary.
+pub const CONFIG_KEYS: &[&str] = &[
+    "terminal",
+    "default_layout",
+    "backend",
+    "workspaces",
+    "layout_cycle_key",
+    "shell",
+    "shell_command",
+    "bar_height",
+    "bar_position",
+    "input_method",
+    "input_method_command",
+    "xwayland",
+    "launcher_key",
+    "overview_key",
+    "screenshot_key",
+    "screenshot_dir",
+    "xresources",
+    "notifications",
+    "lock_key",
+    "lock_command",
+    "autostart",
+    "bar_indicators",
+    "media_keys",
+    "portal",
+];
+
+/// One problem found while reading the config file: an unknown key,
+/// an invalid value, an empty string where a command/path is needed,
+/// a malformed line, and so on. Warnings never prevent startup; the
+/// offending line is ignored and the previous value is kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigWarning {
+    /// 1-based line number in the config file, or 0 for a problem
+    /// with the file as a whole (unreadable, location unknown).
+    pub line: usize,
+    /// Human-readable explanation (Japanese, like the sample config).
+    pub message: String,
+}
+
+impl ConfigWarning {
+    fn new(line: usize, message: String) -> Self {
+        Self { line, message }
     }
 
+    fn file_level(message: String) -> Self {
+        Self { line: 0, message }
+    }
+}
+
+impl std::fmt::Display for ConfigWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.line == 0 {
+            write!(f, "{}", self.message)
+        } else {
+            write!(f, "{}行目: {}", self.line, self.message)
+        }
+    }
+}
+
+/// Result of loading the config file: the effective settings plus
+/// everything `gauge-comp --check-config` needs to report.
+#[derive(Debug, Clone)]
+pub struct ConfigLoad {
+    /// Effective settings (defaults merged with the file).
+    pub config: Config,
+    /// Where the config file was looked for; `None` when neither
+    /// `XDG_CONFIG_HOME` nor `HOME` gave a usable location.
+    pub path: Option<PathBuf>,
+    /// Whether a file was actually there (and read, or attempted).
+    pub file_exists: bool,
+    /// Problems found, in file order. Empty means a clean config.
+    pub warnings: Vec<ConfigWarning>,
+}
+
+impl ConfigLoad {
+    /// Process exit code for `--check-config`: 0 when clean, 1 when
+    /// there is at least one warning.
+    pub fn exit_code(&self) -> i32 {
+        if self.warnings.is_empty() { 0 } else { 1 }
+    }
+
+    /// The `--check-config` report （設定点検）: file location, the
+    /// effective settings and every warning.
+    pub fn report(&self) -> String {
+        let mut out = String::from("Gauge OS 設定点検（--check-config）\n");
+        match &self.path {
+            Some(path) => out.push_str(&format!("設定ファイル: {}\n", path.display())),
+            None => out.push_str(
+                "設定ファイル: 場所を特定できません\
+                 （HOME / XDG_CONFIG_HOME を確認してください）\n",
+            ),
+        }
+        if self.file_exists {
+            out.push_str("状態: ファイルが見つかりました\n");
+        } else if self.path.is_some() {
+            out.push_str("状態: ファイルがありません（既定値で起動します）\n");
+        } else {
+            out.push_str("状態: 既定値で起動します\n");
+        }
+        out.push_str("実効設定:\n");
+        for line in self.config.summary_lines() {
+            out.push_str(&format!("  {line}\n"));
+        }
+        if self.warnings.is_empty() {
+            out.push_str("警告: なし\n");
+            out.push_str("結果: OK（警告なし）");
+        } else {
+            out.push_str(&format!("警告: {}件\n", self.warnings.len()));
+            for warning in &self.warnings {
+                out.push_str(&format!("  {warning}\n"));
+            }
+            out.push_str(&format!(
+                "結果: NG（警告{}件。起動はできますが、\
+                 該当行は無視されるか前の値のままです）",
+                self.warnings.len()
+            ));
+        }
+        out
+    }
+}
+
+impl Config {
+    /// Load `~/.config/gauge/config.toml` if present; defaults otherwise.
+    /// Parse errors never prevent startup — unknown/invalid lines are
+    /// ignored. Use [`Config::load_detailed`] to also get the warnings.
+    pub fn load() -> Self {
+        Self::load_detailed().config
+    }
+
+    /// Like [`Config::load`], but also returns where the file was
+    /// looked for, whether it existed, and every warning collected
+    /// while parsing it. This is what `--check-config` reports and
+    /// what normal startup logs.
+    pub fn load_detailed() -> ConfigLoad {
+        Self::load_from_path(config_path())
+    }
+
+    fn load_from_path(path: Option<PathBuf>) -> ConfigLoad {
+        let Some(path) = path else {
+            return ConfigLoad {
+                config: Config::default(),
+                path: None,
+                file_exists: false,
+                warnings: vec![ConfigWarning::file_level(
+                    "設定ファイルの場所を特定できません\
+                     （HOME / XDG_CONFIG_HOME を確認してください）。\
+                     既定値を使います"
+                        .to_string(),
+                )],
+            };
+        };
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let mut config = Config::default();
+                let warnings = config.parse_with_warnings(&text);
+                ConfigLoad {
+                    config,
+                    path: Some(path),
+                    file_exists: true,
+                    warnings,
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => ConfigLoad {
+                config: Config::default(),
+                path: Some(path),
+                file_exists: false,
+                warnings: Vec::new(),
+            },
+            Err(err) => ConfigLoad {
+                config: Config::default(),
+                file_exists: path.exists(),
+                path: Some(path),
+                warnings: vec![ConfigWarning::file_level(format!(
+                    "設定ファイルを読めませんでした（{err}）。既定値を使います"
+                ))],
+            },
+        }
+    }
+
+    /// Effective settings as `key = value` lines, one per key in
+    /// [`CONFIG_KEYS`] order. Unset optional keys say what happens
+    /// instead, so the summary stands on its own.
+    pub fn summary_lines(&self) -> Vec<String> {
+        vec![
+            match &self.terminal {
+                Some(value) => format!("terminal = {value:?}"),
+                None => "terminal = (未設定: $TERMINAL → foot → weston-terminal)".to_string(),
+            },
+            format!("default_layout = {}", self.default_layout.name()),
+            format!("backend = {}", self.backend.name()),
+            format!("workspaces = {}", self.workspaces),
+            format!("layout_cycle_key = {}", self.layout_cycle_key),
+            format!("shell = {}", self.shell),
+            match &self.shell_command {
+                Some(value) => format!("shell_command = {value:?}"),
+                None => "shell_command = (未設定: 内蔵シェル gauge-comp shell)".to_string(),
+            },
+            format!("bar_height = {}", self.bar_height),
+            format!("bar_position = {}", self.bar_position.name()),
+            format!("input_method = {}", self.input_method),
+            format!("input_method_command = {:?}", self.input_method_command),
+            format!("xwayland = {}", self.xwayland),
+            format!("launcher_key = {}", self.launcher_key),
+            format!("overview_key = {}", self.overview_key),
+            format!("screenshot_key = {}", self.screenshot_key),
+            match &self.screenshot_dir {
+                Some(value) => format!("screenshot_dir = {value:?}"),
+                None => "screenshot_dir = (未設定: ~/Pictures)".to_string(),
+            },
+            format!("xresources = {}", self.xresources),
+            format!("notifications = {}", self.notifications),
+            format!("lock_key = {}", self.lock_key),
+            format!("lock_command = {:?}", self.lock_command),
+            format!("autostart = {}", self.autostart),
+            format!("bar_indicators = {}", self.bar_indicators),
+            format!("media_keys = {}", self.media_keys),
+            format!("portal = {}", self.portal),
+        ]
+    }
+
+    /// Warning-discarding wrapper kept for the older unit tests.
+    #[cfg(test)]
     fn parse(&mut self, text: &str) {
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line.starts_with('[') {
+        let _ = self.parse_with_warnings(text);
+    }
+
+    /// Parse config text, applying every valid line and collecting a
+    /// warning (with line number) for each unknown key, invalid or
+    /// empty value, malformed line, duplicate key and clamped number.
+    /// Invalid lines never clobber the previous value.
+    fn parse_with_warnings(&mut self, text: &str) -> Vec<ConfigWarning> {
+        let mut warnings = Vec::new();
+        let mut seen: Vec<&str> = Vec::new();
+        for (index, raw_line) in text.lines().enumerate() {
+            let line_no = index + 1;
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') {
+                warnings.push(ConfigWarning::new(
+                    line_no,
+                    format!(
+                        "セクション見出し {line:?} は未対応です\
+                         （キーは見出しなしで並べてください）。この行は無視します"
+                    ),
+                ));
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else {
+                warnings.push(ConfigWarning::new(
+                    line_no,
+                    format!(
+                        "設定行として読めません\
+                         （key = value の形にしてください）: {line:?}"
+                    ),
+                ));
                 continue;
             };
+            let key = key.trim();
             // Strip a trailing comment and surrounding quotes.
             let value = value
                 .split('#')
@@ -340,116 +603,198 @@ impl Config {
                 .unwrap_or("")
                 .trim()
                 .trim_matches('"');
-            match key.trim() {
-                "terminal" if !value.is_empty() => self.terminal = Some(value.to_string()),
-                "default_layout" => {
-                    if let Some(mode) = LayoutMode::from_str(value) {
-                        self.default_layout = mode;
+            if !CONFIG_KEYS.contains(&key) {
+                warnings.push(ConfigWarning::new(
+                    line_no,
+                    format!(
+                        "未知のキー {key:?} は無視します\
+                         （使えるキーは session/config.toml.example を参照）"
+                    ),
+                ));
+                continue;
+            }
+            if seen.contains(&key) {
+                warnings.push(ConfigWarning::new(
+                    line_no,
+                    format!(
+                        "キー {key:?} が重複しています\
+                         （有効な後続の値が優先されます）"
+                    ),
+                ));
+            } else {
+                seen.push(key);
+            }
+            match key {
+                "terminal" => {
+                    set_optional_string(&mut self.terminal, &mut warnings, line_no, key, value)
+                }
+                "default_layout" => match LayoutMode::from_str(value) {
+                    Some(mode) => self.default_layout = mode,
+                    None => warnings.push(invalid_value(
+                        line_no,
+                        key,
+                        value,
+                        "floating / tiling / fullscreen",
+                    )),
+                },
+                "backend" => match BackendChoice::from_str(value) {
+                    Some(backend) => self.backend = backend,
+                    None => {
+                        warnings.push(invalid_value(line_no, key, value, "auto / winit / udev"))
                     }
-                }
-                "backend" => {
-                    if let Some(backend) = BackendChoice::from_str(value) {
-                        self.backend = backend;
+                },
+                "workspaces" => match value.parse::<usize>() {
+                    Ok(n) => {
+                        let clamped = clamp_workspaces(n);
+                        if clamped != n {
+                            warnings.push(ConfigWarning::new(
+                                line_no,
+                                format!(
+                                    "workspaces の値 {n} は範囲外のため {clamped} \
+                                     にクランプします（1..={MAX_WORKSPACES}）"
+                                ),
+                            ));
+                        }
+                        self.workspaces = clamped;
                     }
+                    Err(_) => warnings.push(invalid_value(line_no, key, value, "整数")),
+                },
+                "layout_cycle_key" => set_bool(
+                    &mut self.layout_cycle_key,
+                    &mut warnings,
+                    line_no,
+                    key,
+                    value,
+                ),
+                "shell" => set_bool(&mut self.shell, &mut warnings, line_no, key, value),
+                "shell_command" => {
+                    set_optional_string(&mut self.shell_command, &mut warnings, line_no, key, value)
                 }
-                "workspaces" => {
-                    if let Ok(n) = value.parse::<usize>() {
-                        self.workspaces = clamp_workspaces(n);
+                "bar_height" => match value.parse::<u32>() {
+                    Ok(n) => {
+                        let clamped = clamp_bar_height(n);
+                        if clamped != n {
+                            warnings.push(ConfigWarning::new(
+                                line_no,
+                                format!(
+                                    "bar_height の値 {n} は範囲外のため {clamped} \
+                                     にクランプします（16..=128）"
+                                ),
+                            ));
+                        }
+                        self.bar_height = clamped;
                     }
+                    Err(_) => warnings.push(invalid_value(line_no, key, value, "整数")),
+                },
+                "bar_position" => match BarPosition::from_str(value) {
+                    Some(position) => self.bar_position = position,
+                    None => warnings.push(invalid_value(line_no, key, value, "top / bottom")),
+                },
+                "input_method" => {
+                    set_bool(&mut self.input_method, &mut warnings, line_no, key, value)
                 }
-                "layout_cycle_key" => match value {
-                    "true" => self.layout_cycle_key = true,
-                    "false" => self.layout_cycle_key = false,
-                    _ => {}
-                },
-                "shell" => match value {
-                    "true" => self.shell = true,
-                    "false" => self.shell = false,
-                    _ => {}
-                },
-                "shell_command" if !value.is_empty() => {
-                    self.shell_command = Some(value.to_string())
+                "input_method_command" => set_required_string(
+                    &mut self.input_method_command,
+                    &mut warnings,
+                    line_no,
+                    key,
+                    value,
+                ),
+                "xwayland" => set_bool(&mut self.xwayland, &mut warnings, line_no, key, value),
+                "launcher_key" => {
+                    set_bool(&mut self.launcher_key, &mut warnings, line_no, key, value)
                 }
-                "bar_height" => {
-                    if let Ok(n) = value.parse::<u32>() {
-                        self.bar_height = clamp_bar_height(n);
-                    }
+                "overview_key" => {
+                    set_bool(&mut self.overview_key, &mut warnings, line_no, key, value)
                 }
-                "bar_position" => {
-                    if let Some(position) = BarPosition::from_str(value) {
-                        self.bar_position = position;
-                    }
+                "screenshot_key" => {
+                    set_bool(&mut self.screenshot_key, &mut warnings, line_no, key, value)
                 }
-                "input_method" => match value {
-                    "true" => self.input_method = true,
-                    "false" => self.input_method = false,
-                    _ => {}
-                },
-                "input_method_command" if !value.is_empty() => {
-                    self.input_method_command = value.to_string()
+                "screenshot_dir" => set_optional_string(
+                    &mut self.screenshot_dir,
+                    &mut warnings,
+                    line_no,
+                    key,
+                    value,
+                ),
+                "xresources" => set_bool(&mut self.xresources, &mut warnings, line_no, key, value),
+                "notifications" => {
+                    set_bool(&mut self.notifications, &mut warnings, line_no, key, value)
                 }
-                "xwayland" => match value {
-                    "true" => self.xwayland = true,
-                    "false" => self.xwayland = false,
-                    _ => {}
-                },
-                "launcher_key" => match value {
-                    "true" => self.launcher_key = true,
-                    "false" => self.launcher_key = false,
-                    _ => {}
-                },
-                "overview_key" => match value {
-                    "true" => self.overview_key = true,
-                    "false" => self.overview_key = false,
-                    _ => {}
-                },
-                "screenshot_key" => match value {
-                    "true" => self.screenshot_key = true,
-                    "false" => self.screenshot_key = false,
-                    _ => {}
-                },
-                "screenshot_dir" if !value.is_empty() => {
-                    self.screenshot_dir = Some(value.to_string())
+                "lock_key" => set_bool(&mut self.lock_key, &mut warnings, line_no, key, value),
+                "lock_command" => {
+                    set_required_string(&mut self.lock_command, &mut warnings, line_no, key, value)
                 }
-                "xresources" => match value {
-                    "true" => self.xresources = true,
-                    "false" => self.xresources = false,
-                    _ => {}
-                },
-                "notifications" => match value {
-                    "true" => self.notifications = true,
-                    "false" => self.notifications = false,
-                    _ => {}
-                },
-                "lock_key" => match value {
-                    "true" => self.lock_key = true,
-                    "false" => self.lock_key = false,
-                    _ => {}
-                },
-                "lock_command" if !value.is_empty() => self.lock_command = value.to_string(),
-                "autostart" => match value {
-                    "true" => self.autostart = true,
-                    "false" => self.autostart = false,
-                    _ => {}
-                },
-                "bar_indicators" => match value {
-                    "true" => self.bar_indicators = true,
-                    "false" => self.bar_indicators = false,
-                    _ => {}
-                },
-                "media_keys" => match value {
-                    "true" => self.media_keys = true,
-                    "false" => self.media_keys = false,
-                    _ => {}
-                },
-                "portal" => match value {
-                    "true" => self.portal = true,
-                    "false" => self.portal = false,
-                    _ => {}
-                },
-                _ => {}
+                "autostart" => set_bool(&mut self.autostart, &mut warnings, line_no, key, value),
+                "bar_indicators" => {
+                    set_bool(&mut self.bar_indicators, &mut warnings, line_no, key, value)
+                }
+                "media_keys" => set_bool(&mut self.media_keys, &mut warnings, line_no, key, value),
+                "portal" => set_bool(&mut self.portal, &mut warnings, line_no, key, value),
+                // CONFIG_KEYS was checked above, so this is unreachable;
+                // keep a warning instead of panicking if the two drift.
+                _ => warnings.push(ConfigWarning::new(
+                    line_no,
+                    format!("未知のキー {key:?} は無視します"),
+                )),
             }
         }
+        warnings
+    }
+}
+
+fn invalid_value(line: usize, key: &str, value: &str, expected: &str) -> ConfigWarning {
+    ConfigWarning::new(
+        line,
+        format!("{key} の値 {value:?} は不正です（{expected}）。前の値を維持します"),
+    )
+}
+
+fn set_bool(
+    slot: &mut bool,
+    warnings: &mut Vec<ConfigWarning>,
+    line: usize,
+    key: &str,
+    value: &str,
+) {
+    match value {
+        "true" => *slot = true,
+        "false" => *slot = false,
+        _ => warnings.push(invalid_value(line, key, value, "true / false")),
+    }
+}
+
+fn set_optional_string(
+    slot: &mut Option<String>,
+    warnings: &mut Vec<ConfigWarning>,
+    line: usize,
+    key: &str,
+    value: &str,
+) {
+    if value.trim().is_empty() {
+        warnings.push(ConfigWarning::new(
+            line,
+            format!("{key} が空です。前の値を維持します"),
+        ));
+    } else {
+        *slot = Some(value.to_string());
+    }
+}
+
+fn set_required_string(
+    slot: &mut String,
+    warnings: &mut Vec<ConfigWarning>,
+    line: usize,
+    key: &str,
+    value: &str,
+) {
+    if value.trim().is_empty() {
+        warnings.push(ConfigWarning::new(
+            line,
+            format!("{key} が空です。前の値を維持します"),
+        ));
+    } else {
+        *slot = value.to_string();
     }
 }
 
@@ -724,6 +1069,172 @@ mod tests {
         config.parse("bar_height = 1\nbar_position = \"left\"\n");
         assert_eq!(config.bar_height, 16);
         assert_eq!(config.bar_position, BarPosition::Bottom);
+    }
+
+    #[test]
+    fn warnings_collect_unknown_and_invalid_with_line_numbers() {
+        let mut config = Config::default();
+        config.parse("backend = \"udev\"\nworkspaces = 4\n");
+        let warnings = config.parse_with_warnings(
+            "# comment\n\
+             unknown_key = \"whatever\"\n\
+             backend = \"bogus\"\n\
+             workspaces = not-a-number\n\
+             portal = yes\n\
+             bar_position = \"left\"\n",
+        );
+        let lines: Vec<usize> = warnings.iter().map(|w| w.line).collect();
+        assert_eq!(lines, vec![2, 3, 4, 5, 6]);
+        assert!(warnings[0].message.contains("unknown_key"), "{warnings:?}");
+        assert!(warnings[1].message.contains("backend"), "{warnings:?}");
+        assert!(warnings[2].message.contains("workspaces"), "{warnings:?}");
+        assert!(warnings[3].message.contains("portal"), "{warnings:?}");
+        assert!(warnings[4].message.contains("bar_position"), "{warnings:?}");
+        // Display carries the line number for logs and --check-config.
+        assert!(warnings[0].to_string().starts_with("2行目: "));
+        // Invalid values must not clobber the previous ones.
+        assert_eq!(config.backend, BackendChoice::Udev);
+        assert_eq!(config.workspaces, 4);
+        assert!(config.portal);
+        assert_eq!(config.bar_position, BarPosition::Top);
+    }
+
+    #[test]
+    fn warnings_cover_empty_malformed_section_duplicate_and_clamp() {
+        let mut config = Config::default();
+        config.parse("terminal = \"foot\"\nlock_command = \"swaylock\"\n");
+        let warnings = config.parse_with_warnings(
+            "terminal = \"\"\n\
+             lock_command = \"   \"\n\
+             this is not a setting\n\
+             [section]\n\
+             workspaces = 100\n\
+             workspaces = 3\n\
+             bar_height = 1\n",
+        );
+        let lines: Vec<usize> = warnings.iter().map(|w| w.line).collect();
+        assert_eq!(lines, vec![1, 2, 3, 4, 5, 6, 7], "{warnings:?}");
+        assert!(warnings[0].message.contains("terminal"), "{warnings:?}");
+        assert!(warnings[1].message.contains("lock_command"), "{warnings:?}");
+        assert!(warnings[4].message.contains("クランプ"), "{warnings:?}");
+        assert!(warnings[5].message.contains("重複"), "{warnings:?}");
+        // Empty strings keep the previous value; the later valid
+        // duplicate wins; clamped numbers still apply.
+        assert_eq!(config.terminal.as_deref(), Some("foot"));
+        assert_eq!(config.lock_command, "swaylock");
+        assert_eq!(config.workspaces, 3);
+        assert_eq!(config.bar_height, 16);
+    }
+
+    #[test]
+    fn valid_config_produces_no_warnings() {
+        let mut config = Config::default();
+        let warnings = config.parse_with_warnings(
+            "terminal = \"foot\"\n\
+             default_layout = \"tiling\"\n\
+             backend = \"winit\"\n\
+             workspaces = 9\n\
+             bar_height = 32\n\
+             bar_position = \"bottom\"\n\
+             portal = false\n",
+        );
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    #[test]
+    fn sample_config_parses_without_warnings_and_covers_all_keys() {
+        // The shipped sample must stay in sync with the parser: every
+        // known key appears in it (active or commented out when the
+        // default is "unset"), it parses with zero warnings, and
+        // copying it verbatim keeps the defaults.
+        let sample = include_str!("../../session/config.toml.example");
+        for key in CONFIG_KEYS {
+            let present = sample.lines().any(|line| {
+                let line = line.trim().trim_start_matches('#').trim();
+                line.split_once('=')
+                    .is_some_and(|(name, _)| name.trim() == *key)
+            });
+            assert!(present, "sample is missing key {key}");
+        }
+        let mut config = Config::default();
+        let warnings = config.parse_with_warnings(sample);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(config.terminal.is_none());
+        assert!(config.shell_command.is_none());
+        assert!(config.screenshot_dir.is_none());
+        assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
+        assert_eq!(config.summary_lines(), Config::default().summary_lines());
+    }
+
+    #[test]
+    fn summary_lines_cover_all_keys_in_order() {
+        let lines = Config::default().summary_lines();
+        assert_eq!(lines.len(), CONFIG_KEYS.len());
+        for (line, key) in lines.iter().zip(CONFIG_KEYS) {
+            assert!(
+                line.starts_with(&format!("{key} = ")),
+                "summary line {line:?} should start with {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_report_and_exit_code_reflect_warnings() {
+        let clean = ConfigLoad {
+            config: Config::default(),
+            path: Some(PathBuf::from("/tmp/gauge/config.toml")),
+            file_exists: false,
+            warnings: Vec::new(),
+        };
+        assert_eq!(clean.exit_code(), 0);
+        let report = clean.report();
+        assert!(report.contains("/tmp/gauge/config.toml"), "{report}");
+        assert!(report.contains("ファイルがありません"), "{report}");
+        assert!(report.contains("bar_indicators = true"), "{report}");
+        assert!(report.contains("警告: なし"), "{report}");
+        assert!(report.contains("結果: OK"), "{report}");
+
+        let mut config = Config::default();
+        let warnings = config.parse_with_warnings("bogus_key = 1\nportal = yes\n");
+        let dirty = ConfigLoad {
+            config,
+            path: Some(PathBuf::from("/tmp/gauge/config.toml")),
+            file_exists: true,
+            warnings,
+        };
+        assert_eq!(dirty.exit_code(), 1);
+        let report = dirty.report();
+        assert!(report.contains("ファイルが見つかりました"), "{report}");
+        assert!(report.contains("警告: 2件"), "{report}");
+        assert!(report.contains("1行目: "), "{report}");
+        assert!(report.contains("2行目: "), "{report}");
+        assert!(report.contains("結果: NG"), "{report}");
+    }
+
+    #[test]
+    fn load_from_path_handles_missing_and_present_files() {
+        let missing = Config::load_from_path(Some(PathBuf::from(
+            "/nonexistent-gauge-test-dir/config.toml",
+        )));
+        assert!(!missing.file_exists);
+        assert!(missing.warnings.is_empty(), "{:?}", missing.warnings);
+        assert_eq!(missing.exit_code(), 0);
+
+        let path =
+            std::env::temp_dir().join(format!("gauge-config-test-{}.toml", std::process::id()));
+        std::fs::write(&path, "workspaces = 5\nbogus_key = 1\n").unwrap();
+        let loaded = Config::load_from_path(Some(path.clone()));
+        let _ = std::fs::remove_file(&path);
+        assert!(loaded.file_exists);
+        assert_eq!(loaded.config.workspaces, 5);
+        assert_eq!(loaded.warnings.len(), 1);
+        assert_eq!(loaded.warnings[0].line, 2);
+        assert_eq!(loaded.exit_code(), 1);
+
+        let unknown = Config::load_from_path(None);
+        assert!(unknown.path.is_none());
+        assert_eq!(unknown.exit_code(), 1);
+        assert!(unknown.report().contains("場所を特定できません"));
     }
 
     #[test]

@@ -128,7 +128,8 @@
       コンポジタが処理し（wpctl/pactl、brightnessctl→sysfs書込、
       5%刻み、入庫中も有効）、設定 `bar_indicators = false` /
       `media_keys = false` で無効化可。ゲスト側手順は
-      VM-CHECKLIST.md §16。2026-12-20 ローカル実装・未push）
+      VM-CHECKLIST.md §16。2026-12-20 push、commit `dc96163`・
+      Build #14 Success）
 - [x] 音量・輝度・ネットワーク表示の VM 実地確認（2026-12-20
       西村さん確認。NET の IP 表示が出た。VOL/BRI/メディアキーは
       音声・バックライトのある環境で未確認）
@@ -143,9 +144,24 @@
       gauge-portals.conf・chooser_type=none 設定、冪等）と
       `session/` テンプレート。モニタ全体のみ・カーソルなし。
       設定 `portal = false` で連携を無効化可。ゲスト側手順は
-      VM-CHECKLIST.md §17。2026-12-20 ローカル実装・未push）
-- [ ] 画面共有（portal）の VM 実地確認（push後、§17。
-      Firefox/OBS で実際に写るか、上下・色、入庫中の遮断）
+      VM-CHECKLIST.md §17。2026-12-20 push、commit `4ffa0c7`・
+      Build #15 Success）
+- [ ] 画面共有（portal）の VM 実地確認（§17。2026-12-20 の
+      Build #15 アーティファクトでは xdg-desktop-portal-wlr が
+      「Compositor supports neither ext_image_copy_capture or
+      wlr_screencopy!」で起動失敗し ScreenCast が出ていない。
+      systemd 側の環境（WAYLAND_DISPLAY=wayland-1 /
+      XDG_CURRENT_DESKTOP=Gauge）とソケットは正しいことを確認済み。
+      wayland-info の interface 一覧（screencopy / dmabuf の有無）は
+      西村さん確認待ち。有力仮説は、レンダラが linear modifier を
+      報告せず dmabuf グローバル自体が出ていないこと
+      （portal-wlr は dmabuf が無くても同じ文面で落ちる）。
+      対策として、implicit modifier（`Modifier::Invalid`）のみ
+      報告された fourcc に linear 版を合成して広告する修正＋
+      起動ログのフォーマット要約＋環境変数 export 後の portal
+      reset-failed／再起動を 2026-12-20 ローカル実装・未push
+      （push 承認待ち。仮説が当たっているかと、実際に写るかは
+      VM 実地確認が残る））
 - [ ] 設定ファイル整備、greetd ログインセッション
 
 ### Phase 3: 独自性 — 未着手

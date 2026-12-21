@@ -275,12 +275,19 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   xdg-desktop-portal-wlr + PipeWire 経由で Firefox / Chromium /
   OBS がモニタ全体を共有できる配線。コンポジタ側は
   linux-dmabuf-v1 グローバル（linear modifier のみ広告、
-  dmabuf feedback 付き。両バックエンド、レンダラが linear を
-  報告しない場合は作らず shm のみ）、screencopy の dmabuf
+  dmabuf feedback 付き。両バックエンド。レンダラが implicit
+  modifier（`Modifier::Invalid`）しか報告しない fourcc は
+  linear 版を合成して広告する——virtio-gpu/Mesa で dmabuf
+  グローバル自体が出ず portal-wlr が落ちる対策。linear も
+  implicit も無ければ作らず shm のみ）、screencopy の dmabuf
   バッファ書き込み、セッション環境変数の systemd --user /
-  D-Bus activation への export＋graphical-session.target 起動
-  （udev のみ。ネスト時はホストセッションを汚さないため
-  export しない。終了時に解除）を行う。ゲスト側のパッケージ
+  D-Bus activation への export＋graphical-session.target 起動＋
+  portal サービスの reset-failed／再起動（古い環境や `failed`
+  状態の portal を残さない。udev のみ。ネスト時はホスト
+  セッションを汚さないため export も再起動もしない。
+  終了時に解除）を行う。起動ログにレンダラ報告と広告
+  フォーマットの要約（`renderer dmabuf formats:`）を出す。
+  ゲスト側のパッケージ
   （xdg-desktop-portal / -wlr / pipewire / wireplumber）と
   設定（`gauge-portals.conf` で ScreenCast/Screenshot → wlr、
   wlr バックエンドは `chooser_type=none`）はリポジトリ直下の

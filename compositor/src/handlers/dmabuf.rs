@@ -5,9 +5,11 @@
 //! The global is created by whichever backend starts, once it has
 //! a renderer: feedback needs the render device and the
 //! renderer's dmabuf formats. Only linear modifiers are
-//! advertised (see `crate::portal` for why). If the renderer
-//! reports no linear formats the global is not created and
-//! clients stay on shm, as before.
+//! advertised (see `crate::portal` for why), synthesizing a
+//! linear entry for fourccs the renderer reports only with an
+//! implicit (`Modifier::Invalid`) modifier. If the renderer
+//! reports neither linear nor implicit formats the global is not
+//! created and clients stay on shm, as before.
 //!
 //! Import validation is deferred: `dmabuf_imported` only queues
 //! the buffer, and the backend drains the queue with its renderer
@@ -64,10 +66,17 @@ impl Compositor {
         if self.dmabuf_global.is_some() {
             return;
         }
-        let formats = crate::portal::linear_formats(renderer_formats);
+        let reported: Vec<Format> = renderer_formats.into_iter().collect();
+        let formats = crate::portal::advertised_dmabuf_formats(reported.iter().copied());
+        // One summary line so a portal failure can be told apart
+        // from the startup log alone (reported vs advertised).
+        eprintln!(
+            "gauge-comp: {}",
+            crate::portal::dmabuf_format_summary(&reported, &formats)
+        );
         if formats.is_empty() {
             eprintln!(
-                "gauge-comp: renderer reports no linear dmabuf formats; \
+                "gauge-comp: renderer reports no linear or implicit dmabuf formats; \
                  linux-dmabuf disabled (clients use wl_shm)"
             );
             return;

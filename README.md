@@ -37,8 +37,10 @@ Phase 2 として、ランチャー（発車。Super+D）、スクリーンシ�
 メディアキー対応を実装し、NET 表示を VM で実地確認済み
 （VOL/BRI・メディアキーは音声・バックライト環境で未確認）。
 さらに画面共有（xdg-desktop-portal + xdg-desktop-portal-wlr、
-linux-dmabuf 対応、ゲスト用 `guest-portal-setup.sh`）を
-ローカルで実装した（未push・VM実地確認はこれから）。
+linux-dmabuf 対応、ゲスト用 `guest-portal-setup.sh`）を実装し
+push 済み（commit `4ffa0c7`・Build #15 Success）だが、VM では
+portal-wlr が起動に失敗しており切り分け中。dmabuf 広告と
+portal 再起動まわりの修正をローカルで用意している（未push）。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
