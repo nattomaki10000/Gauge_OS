@@ -28,6 +28,7 @@ mod notifications;
 mod overview;
 mod portal;
 mod screenshot;
+mod settings;
 mod shell;
 mod state;
 mod state_file;
@@ -44,7 +45,7 @@ gauge-comp — Gauge OS compositor
 
 Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
        gauge-comp --check-config
-       gauge-comp shell   run the shell （発車標バー/発車/編成表/車内放送;
+       gauge-comp shell   run the shell （発車標バー/発車/編成表/車内放送/運転台;
                           spawned by the compositor)
 
   --backend <name>  auto (default): winit inside a host session
@@ -65,6 +66,7 @@ Super+1..9 switch workspace (番線), Super+Shift+1..9 move window there,
 Super+T cycle layout floating/tiling/fullscreen (config: layout_cycle_key),
 Super+D toggle launcher (config: launcher_key),
 Super+O toggle overview (config: overview_key),
+Super+, toggle settings / 運転台 (config: settings_key),
 Super+L lock session / 入庫 (config: lock_key, lock_command; swaylock),
 PrintScreen / Super+Shift+S screenshot to ~/Pictures
 (config: screenshot_key, screenshot_dir),

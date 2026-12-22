@@ -29,6 +29,7 @@ impl Compositor {
                     layout_cycle: self.config.layout_cycle_key,
                     launcher: self.config.launcher_key,
                     overview: self.config.overview_key,
+                    settings: self.config.settings_key,
                     screenshot: self.config.screenshot_key,
                     lock: self.config.lock_key,
                     media: self.config.media_keys,
@@ -107,6 +108,7 @@ impl Compositor {
                     KeyAction::CycleLayout => self.cycle_layout(),
                     KeyAction::ToggleLauncher => self.toggle_launcher(),
                     KeyAction::ToggleOverview => self.toggle_overview(),
+                    KeyAction::ToggleSettings => self.toggle_settings(),
                     KeyAction::Screenshot => self.request_screenshot(),
                     KeyAction::Lock => self.spawn_lock(),
                     KeyAction::Media(action) => crate::indicators::apply_media(action),
@@ -299,6 +301,8 @@ enum KeyAction {
     ToggleLauncher,
     /// Super+O: toggle the overview （編成表） in the shell.
     ToggleOverview,
+    /// Super+,: toggle the settings overlay （運転台） in the shell.
+    ToggleSettings,
     /// PrintScreen / Super+Shift+S: full-output screenshot to PNG.
     Screenshot,
     /// Super+L: lock the session （入庫） via the lock command.
@@ -343,6 +347,7 @@ fn media_action(keysym: Keysym) -> Option<MediaAction> {
 /// - `Super+T` — cycle layout 普通→編成→特急 (if `layout_cycle_key`)
 /// - `Super+D` — toggle the launcher （発車） (if `launcher_key`)
 /// - `Super+O` — toggle the overview （編成表） (if `overview_key`)
+/// - `Super+,` — toggle the settings overlay （運転台） (if `settings_key`)
 /// - `PrintScreen`, `Super+Shift+S` — screenshot (if `screenshot_key`)
 /// - `Super+L` — lock session （入庫） (if `lock_key`)
 /// - volume/brightness media keys (if `media_keys`)
@@ -357,6 +362,7 @@ struct KeybindConfig {
     layout_cycle: bool,
     launcher: bool,
     overview: bool,
+    settings: bool,
     screenshot: bool,
     lock: bool,
     media: bool,
@@ -422,6 +428,9 @@ fn process_keybind(
         Some(KeyAction::ToggleLauncher)
     } else if keybinds.overview && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::o {
         Some(KeyAction::ToggleOverview)
+    } else if keybinds.settings && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::comma
+    {
+        Some(KeyAction::ToggleSettings)
     } else if keybinds.lock && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::l {
         Some(KeyAction::Lock)
     } else if keybinds.screenshot
@@ -446,6 +455,7 @@ mod tests {
         layout_cycle: true,
         launcher: true,
         overview: true,
+        settings: true,
         screenshot: true,
         lock: true,
         media: true,
@@ -552,6 +562,35 @@ mod tests {
         );
         assert_eq!(
             process_keybind(mods(true, true), Keysym::O, Keysym::o, ALL_KEYS),
+            None
+        );
+    }
+
+    #[test]
+    fn settings_key_can_be_disabled() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::comma, Keysym::comma, ALL_KEYS),
+            Some(KeyAction::ToggleSettings)
+        );
+        assert_eq!(
+            process_keybind(
+                mods(true, false),
+                Keysym::comma,
+                Keysym::comma,
+                KeybindConfig {
+                    settings: false,
+                    ..ALL_KEYS
+                }
+            ),
+            None
+        );
+        // Plain "," and Super+Shift+, go to the client.
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::comma, Keysym::comma, ALL_KEYS),
+            None
+        );
+        assert_eq!(
+            process_keybind(mods(true, true), Keysym::less, Keysym::comma, ALL_KEYS),
             None
         );
     }

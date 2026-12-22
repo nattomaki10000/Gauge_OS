@@ -214,6 +214,27 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     state.json の `overview_toggle` カウンタで伝える。
     設定 `overview_key = false` で無効化できる
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12
+- **運転台（設定画面）**: `Super+,`（カンマ）でオーバーレイ
+  （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
+  安全に編集できる21項目（塗装テーマ、発車標バーの位置/高さ/
+  インジケーター、車内放送、番線数、初期レイアウト、バックエンド、
+  各種キー・機能のON/OFF）を日本語ラベル＋キー名＋現在値で一覧表示し、
+  上下/Tab・Ctrl+N/P・マウスホバーで選択、←→/Enter・値エリアの
+  クリックで変更する。変更はその場で
+  `~/.config/gauge/config.toml` へ保存される（既存行を置換して
+  行末コメントは保持、無ければ追記、他の行はそのまま。書き込みは
+  一時ファイル＋rename）。塗装テーマはシェル（バー・ランチャー・
+  編成表・車内放送・運転台）に即時反映され、それ以外は再起動後に
+  反映される旨を画面下部に表示する。コマンド/パス系キー
+  （`terminal`、`shell_command`、`input_method_command`、
+  `screenshot_dir`、`lock_command`）は運転台では編集できず、
+  ファイルを直接編集する。開くたびに設定ファイルを読み直すので
+  手編集も反映される。ランチャー・編成表とは同時表示せず、
+  転線でも閉じる。Esc / Super+, / パネル外クリックで閉じる。
+  Super+, は state.json の `settings_toggle` カウンタで伝える。
+  設定 `settings_key = false` で無効化できる（運転台自身でも
+  OFFにできるが、その場合はファイル編集で戻す）
+  - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §20
 - **通知（車内放送）**: シェルが `org.freedesktop.Notifications`
   D-Bus サービス（`Notify` / `CloseNotification` /
   `GetCapabilities` / `GetServerInformation` /
@@ -322,7 +343,9 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   `autostart`（XDG autostart、デフォルト有効）、
   `bar_indicators`（音量・輝度・ネットワーク表示、デフォルト有効）、
   `media_keys`（音量・輝度キー処理、デフォルト有効）、
-  `portal`（画面共有連携、デフォルト有効）を読む。
+  `portal`（画面共有連携、デフォルト有効）、
+  `theme`（塗装テーマ、デフォルト `led`）、
+  `settings_key`（Super+, 運転台、デフォルト有効）を読む。
   ファイルが無くてもデフォルトで動く
 - 環境変数 `GAUGE_DRM_DEVICE=/dev/dri/cardN` で GPU を明示指定できる
   （通常は libseat のシートから自動選択）
@@ -552,6 +575,8 @@ lock_key = true
 # lock_command = "swaylock -c 000000"  # ロックコマンドを差し替える場合
 autostart = true
 portal = true
+theme = "led"
+settings_key = true
 ```
 
 ## 確認済み／未確認

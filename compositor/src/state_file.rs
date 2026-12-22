@@ -19,7 +19,7 @@
 //!   stale command file is never re-executed after a restart.
 //!
 //! ```json
-//! {"current":0,"launcher_toggle":0,"overview_toggle":0,"workspaces":[
+//! {"current":0,"launcher_toggle":0,"overview_toggle":0,"settings_toggle":0,"workspaces":[
 //!   {"occupied":true,"layout":"floating","windows":[
 //!     {"id":1,"title":"foot","app_id":"foot","focused":true}]}, ...]}
 //! {"seq":123,"action":"focus_window","workspace":1,"window_id":5}
@@ -27,9 +27,10 @@
 //! ```
 //!
 //! `current` / `workspace` are 0-based workspace indices.
-//! `launcher_toggle` / `overview_toggle` are counters the compositor
-//! increments on every Super+D / Super+O press; the shell
-//! opens/closes the launcher （発車） / overview （編成表） whenever the
+//! `launcher_toggle` / `overview_toggle` / `settings_toggle` are
+//! counters the compositor increments on every Super+D / Super+O /
+//! Super+, press; the shell opens/closes the launcher （発車） /
+//! overview （編成表） / settings （運転台） whenever the
 //! value changes. Window `id`s are compositor-assigned and stable
 //! for the window's lifetime within one compositor run, so the
 //! shell can refer to a window in a command.
@@ -38,7 +39,8 @@
 //! writer escapes strings properly (`"`, `\`, control characters)
 //! and the reader is a small general JSON parser, so titles with
 //! quotes, newlines or Japanese survive the round trip. Older
-//! state files without `overview_toggle` / `windows` still parse.
+//! state files without `overview_toggle` / `settings_toggle` /
+//! `windows` still parse.
 
 use std::path::PathBuf;
 
@@ -85,6 +87,9 @@ pub struct ShellState {
     /// Incremented by the compositor on each Super+O press; the shell
     /// toggles the overview （編成表） when it changes.
     pub overview_toggle: u64,
+    /// Incremented by the compositor on each Super+, press; the shell
+    /// toggles the settings overlay （運転台） when it changes.
+    pub settings_toggle: u64,
     pub workspaces: Vec<WorkspaceState>,
 }
 
@@ -94,6 +99,7 @@ impl Default for ShellState {
             current: 0,
             launcher_toggle: 0,
             overview_toggle: 0,
+            settings_toggle: 0,
             workspaces: (0..crate::config::DEFAULT_WORKSPACES)
                 .map(|_| WorkspaceState::empty(LayoutMode::Floating))
                 .collect(),
@@ -109,6 +115,8 @@ impl ShellState {
         out.push_str(&self.launcher_toggle.to_string());
         out.push_str(",\"overview_toggle\":");
         out.push_str(&self.overview_toggle.to_string());
+        out.push_str(",\"settings_toggle\":");
+        out.push_str(&self.settings_toggle.to_string());
         out.push_str(",\"workspaces\":[");
         for (i, ws) in self.workspaces.iter().enumerate() {
             if i > 0 {
@@ -153,6 +161,10 @@ impl ShellState {
             .unwrap_or(0);
         let overview_toggle = value
             .get("overview_toggle")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let settings_toggle = value
+            .get("settings_toggle")
             .and_then(|v| v.as_u64())
             .unwrap_or(0);
         let mut workspaces = Vec::new();
@@ -202,6 +214,7 @@ impl ShellState {
             current: current.min(workspaces.len() - 1),
             launcher_toggle,
             overview_toggle,
+            settings_toggle,
             workspaces,
         })
     }
@@ -622,6 +635,7 @@ mod tests {
             current: 2,
             launcher_toggle: 7,
             overview_toggle: 3,
+            settings_toggle: 5,
             workspaces: vec![
                 WorkspaceState {
                     occupied: true,
@@ -662,7 +676,7 @@ mod tests {
         let json = state.to_json();
         assert_eq!(
             json,
-            "{\"current\":2,\"launcher_toggle\":7,\"overview_toggle\":3,\"workspaces\":[\
+            "{\"current\":2,\"launcher_toggle\":7,\"overview_toggle\":3,\"settings_toggle\":5,\"workspaces\":[\
              {\"occupied\":true,\"layout\":\"floating\",\"windows\":[\
              {\"id\":1,\"title\":\"foot\",\"app_id\":\"foot\",\"focused\":false}]},\
              {\"occupied\":false,\"layout\":\"tiling\",\"windows\":[]},\

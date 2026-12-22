@@ -79,6 +79,9 @@ pub struct Compositor {
     /// Super+O press counter, published in the state file; the shell
     /// toggles the overview （編成表） whenever it changes.
     overview_toggle: u64,
+    /// Super+, press counter, published in the state file; the shell
+    /// toggles the settings overlay （運転台） whenever it changes.
+    settings_toggle: u64,
     /// Stable IDs for windows, published in the state file so the
     /// shell can refer to a window in a command (overview focus).
     /// Assigned on first sight, pruned when the window dies.
@@ -257,6 +260,7 @@ impl Compositor {
             published_state: None,
             launcher_toggle: 0,
             overview_toggle: 0,
+            settings_toggle: 0,
             window_ids: Vec::new(),
             next_window_id: 1,
             // A command file left over from a previous compositor
@@ -448,6 +452,7 @@ impl Compositor {
             current: self.current_workspace,
             launcher_toggle: self.launcher_toggle,
             overview_toggle: self.overview_toggle,
+            settings_toggle: self.settings_toggle,
             workspaces: self
                 .workspaces
                 .iter()
@@ -507,6 +512,17 @@ impl Compositor {
         }
         self.overview_toggle = self.overview_toggle.wrapping_add(1);
         eprintln!("gauge-comp: overview toggle ({})", self.overview_toggle);
+        self.publish_state();
+    }
+
+    /// Super+,: ask the shell to open/close the settings overlay
+    /// （運転台）, the same counter mechanism as the launcher.
+    pub fn toggle_settings(&mut self) {
+        if self.is_locked() {
+            return;
+        }
+        self.settings_toggle = self.settings_toggle.wrapping_add(1);
+        eprintln!("gauge-comp: settings toggle ({})", self.settings_toggle);
         self.publish_state();
     }
 

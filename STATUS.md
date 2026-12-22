@@ -164,13 +164,14 @@
       同日確認）。仮説が当たっているかと、実際に写るかは
       VM 実地確認が残る。確認用に `guest-portal-check.sh` を
       用意し、2026-12-22 に greetd とまとめて push
-      （commit `06612c8`・Build #17 Success））
+      （commit `06612c8`・Build #17 Success）。2026-12-22に西村さんが
+      portalは「多分できた」と述べたが、`u 1` 等の確証は未取得）
 - [x] 設定ファイル整備（`gauge-comp --check-config` で全24キーの
       実効設定と警告を表示、通常起動時も警告をログへ、
       `session/config.toml.example` 追加。2026-12-21 push、
       commit `3c6d7df`・Build #16 Success。VMでの表示確認は残る）
 - [x] greetd ログインセッション（2026-12-22 push、
-      commit `06612c8`・Build #17 Success。2026-12-22 VM確認済み: getty@tty1 と競合して文字が重なったため mask が必要で、mask 後 tuigreet からログインして Gauge 起動を確認。スクリプトへの mask 追加はローカル修正済み・未push。ゲスト用 `guest-greetd-setup.sh`（冪等、
+      commit `06612c8`・Build #17 Success。2026-12-22 VM確認済み: getty@tty1 と競合して文字が重なったため mask が必要で、mask 後 tuigreet からログインして Gauge 起動を確認。スクリプトへの mask 追加は2026-12-22 push済み（commit `570d6e7`・Build #19 Success）。ゲストはUbuntu 26.04.1でtuigreetあり（greetd 0.10.3 / tuigreet 0.9.1）。ゲスト用 `guest-greetd-setup.sh`（冪等、
       `--check` 付き）で greetd（＋あれば tuigreet、無ければ
       同梱 agreety。Ubuntu 24.04 には tuigreet が無い可能性が
       高い）を導入し、`~/gauge-comp` を
@@ -181,8 +182,8 @@
       `systemctl enable greetd`＋既定ターゲット
       graphical.target 化まで行う。即時起動はせず次回再起動
       から有効。戻し方は disable＋multi-user.target。
-      ゲスト側手順は VM-CHECKLIST.md §18。portal・設定点検の
-      VM確認待ちの間に先行実装したもので、VM実地確認が残る）
+      ゲスト側手順は VM-CHECKLIST.md §18。終了後にログイン画面へ
+      戻るかと、再起動直後からログイン画面が出るかは未確認）
 
 ### Phase 3: 独自性 — 進行中 🚧
 
@@ -194,8 +195,17 @@
       編成表・車内放送に適用し、外部シェルには効かない。
       `session/config.toml.example` と `--check-config`
       （全25キー）にも追加。ゲスト側手順は VM-CHECKLIST.md §19。
-      portal・greetd の VM確認待ちに依存しない作業として先行
-      実装したもので、push 承認と VM実地確認が残る）
+      明るいテーマの読みやすさなど細部の見え方は未確認）
+- [ ] 運転台（設定画面）ローカル実装済み・未push・VM未確認
+      （2026-12-22。Super+, で開閉するオーバーレイ。安全に編集できる
+      21項目（塗装テーマ、バー位置/高さ、番線数、初期レイアウト、
+      バックエンド、各種ON/OFF）を一覧表示し、←→/Enter・マウスで
+      変更して `~/.config/gauge/config.toml` へ即時保存（既存行置換・
+      無ければ追記、他行・コメント保持）。塗装はシェルに即時反映、
+      その他は再起動後反映と画面に明示。コマンド/パス系5キーは
+      編集対象外（ファイル直接編集）。設定 `settings_key = false` で
+      キー無効化（全26キー）。ランチャー・編成表とは排他、転線で閉じる。
+      テスト145件通過。ゲスト側手順は VM-CHECKLIST.md §20）
 - [ ] 鉄道らしい操作（編成レイアウトなど）、ジェスチャ、アニメーション
 
 ### Phase 4: 配布 — 未着手

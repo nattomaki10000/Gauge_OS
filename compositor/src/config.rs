@@ -47,6 +47,7 @@
 //! media_keys = true          # 音量・輝度キー（XF86Audio*/XF86MonBrightness*）
 //! portal = true              # 画面共有（xdg-desktop-portal）連携
 //! theme = "led"              # 塗装テーマ（下記 Theme 参照）
+//! settings_key = true        # Super+, で運転台（設定画面）を開閉
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -69,7 +70,8 @@ pub enum LayoutMode {
 }
 
 impl LayoutMode {
-    fn from_str(s: &str) -> Option<Self> {
+    pub const ALL: [Self; 3] = [Self::Floating, Self::Tiling, Self::Fullscreen];
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "floating" => Some(Self::Floating),
             "tiling" => Some(Self::Tiling),
@@ -123,6 +125,7 @@ pub enum BackendChoice {
 }
 
 impl BackendChoice {
+    pub const ALL: [Self; 3] = [Self::Auto, Self::Winit, Self::Udev];
     pub fn from_str(s: &str) -> Option<Self> {
         match s {
             "auto" => Some(Self::Auto),
@@ -151,7 +154,8 @@ pub enum BarPosition {
 }
 
 impl BarPosition {
-    fn from_str(s: &str) -> Option<Self> {
+    pub const ALL: [Self; 2] = [Self::Top, Self::Bottom];
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "top" => Some(Self::Top),
             "bottom" => Some(Self::Bottom),
@@ -190,7 +194,14 @@ pub enum Theme {
 }
 
 impl Theme {
-    fn from_str(s: &str) -> Option<Self> {
+    pub const ALL: [Self; 5] = [
+        Self::Led,
+        Self::Tokkyu,
+        Self::Kamotsu,
+        Self::Sl,
+        Self::Shinkansen,
+    ];
+    pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "led" => Some(Self::Led),
             "tokkyu" => Some(Self::Tokkyu),
@@ -315,6 +326,10 @@ pub struct Config {
     /// [`Theme`]; only the built-in shell is affected — an
     /// external `shell_command` replaces it entirely.
     pub theme: Theme,
+    /// Whether Super+, toggles the settings overlay （運転台）.
+    /// The UI lives in the shell process; disabling this only
+    /// removes the keybind (the config file stays editable).
+    pub settings_key: bool,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -378,6 +393,7 @@ impl Default for Config {
             media_keys: true,
             portal: true,
             theme: Theme::default(),
+            settings_key: true,
         }
     }
 }
@@ -413,6 +429,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "media_keys",
     "portal",
     "theme",
+    "settings_key",
 ];
 
 /// One problem found while reading the config file: an unknown key,
@@ -526,7 +543,7 @@ impl Config {
         Self::load_from_path(config_path())
     }
 
-    fn load_from_path(path: Option<PathBuf>) -> ConfigLoad {
+    pub(crate) fn load_from_path(path: Option<PathBuf>) -> ConfigLoad {
         let Some(path) = path else {
             return ConfigLoad {
                 config: Config::default(),
@@ -607,6 +624,7 @@ impl Config {
             format!("media_keys = {}", self.media_keys),
             format!("portal = {}", self.portal),
             format!("theme = {}", self.theme.name()),
+            format!("settings_key = {}", self.settings_key),
         ]
     }
 
@@ -794,6 +812,9 @@ impl Config {
                         "led / tokkyu / kamotsu / sl / shinkansen",
                     )),
                 },
+                "settings_key" => {
+                    set_bool(&mut self.settings_key, &mut warnings, line_no, key, value)
+                }
                 // CONFIG_KEYS was checked above, so this is unreachable;
                 // keep a warning instead of panicking if the two drift.
                 _ => warnings.push(ConfigWarning::new(
@@ -861,7 +882,7 @@ fn set_required_string(
     }
 }
 
-fn config_path() -> Option<PathBuf> {
+pub(crate) fn config_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -897,6 +918,7 @@ mod tests {
         assert!(config.lock_key);
         assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
         assert_eq!(config.theme, Theme::Led);
+        assert!(config.settings_key);
         assert!(config.autostart);
         assert!(config.bar_indicators);
         assert!(config.media_keys);
@@ -946,6 +968,17 @@ mod tests {
         config.parse("portal = true\n");
         assert!(config.portal);
         assert!(config.media_keys);
+    }
+
+    #[test]
+    fn parses_settings_key() {
+        let mut config = Config::default();
+        config.parse("settings_key = false\n");
+        assert!(!config.settings_key);
+        config.parse("settings_key = yes\n");
+        assert!(!config.settings_key);
+        config.parse("settings_key = true\n");
+        assert!(config.settings_key);
     }
 
     #[test]

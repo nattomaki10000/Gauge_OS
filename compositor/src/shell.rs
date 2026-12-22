@@ -1,5 +1,5 @@
 //! The Gauge OS shell: 発車標 (departure-board) bar, launcher （発車）,
-//! overview （編成表） and notifications （車内放送）.
+//! overview （編成表）, notifications （車内放送） and settings （運転台）.
 //!
 //! Runs as a separate process (`gauge-comp shell`, spawned by the
 //! compositor) so a shell crash never takes windows down. It is a
@@ -22,6 +22,13 @@
 //!   転線s to the chosen window's 番線 and focuses it (via
 //!   `command.json`, see `crate::state_file`), Esc closes. The
 //!   launcher and the overview are never open at the same time.
+//! - the settings （運転台）: a full-output overlay opened with
+//!   Super+,, exclusive keyboard focus, listing the safely
+//!   editable config items (see `crate::settings`). Left/right
+//!   (or Enter) changes a value and saves it to the config file
+//!   immediately; a theme change recolours the shell at once,
+//!   everything else applies on the next restart. Esc closes.
+//!   Never open together with the launcher / overview.
 //! - notifications （車内放送）: an `org.freedesktop.Notifications`
 //!   D-Bus service (see `crate::notifications`) whose cards stack
 //!   at the top-right in an overlay surface sized to the stack.
@@ -40,7 +47,7 @@
 //!
 //! State comes from the compositor via
 //! `$XDG_RUNTIME_DIR/gauge/state.json` (see `crate::state_file`),
-//! polled a few times a second; Super+D / Super+O arrive as counters
+//! polled a few times a second; Super+D / Super+O / Super+, arrive as counters
 //! in that file, and overview choices go back through
 //! `command.json` next to it. This is a stopgap until a real shell
 //! protocol exists.
@@ -70,6 +77,7 @@ use crate::{
         Notification, NotificationService, NotificationStore, Urgency, close_reason, start_service,
     },
     overview::{OverviewRow, OverviewState, layout_label},
+    settings::{SETTING_ITEMS, SettingItem, SettingsState},
     state_file::{
         ShellCommand, ShellState, command_file_path, next_command_seq, read_state, state_file_path,
         write_command,
@@ -1189,6 +1197,213 @@ pub fn draw_overview(
 }
 
 // ---------------------------------------------------------------------
+// Settings （運転台） drawing
+// ---------------------------------------------------------------------
+
+const SETTINGS_ROW_HEIGHT: u32 = 34;
+const SETTINGS_HEADER_HEIGHT: u32 = 46;
+const SETTINGS_FOOTER_HEIGHT: u32 = 56;
+const SETTINGS_PADDING: u32 = 20;
+/// Rows shown at once at most (the list scrolls beyond this).
+pub const SETTINGS_MAX_ROWS: usize = 18;
+
+/// Geometry of the settings panel, shared by drawing and click
+/// hit-testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SettingsLayout {
+    pub panel_x: u32,
+    pub panel_y: u32,
+    pub panel_width: u32,
+    pub panel_height: u32,
+    pub rows_y: u32,
+    pub rows_visible: usize,
+}
+
+pub fn settings_layout(width: u32, height: u32, row_count: usize) -> SettingsLayout {
+    let panel_width = 760.min(width.saturating_sub(32)).max(200.min(width));
+    let fixed = SETTINGS_HEADER_HEIGHT + SETTINGS_FOOTER_HEIGHT + SETTINGS_PADDING;
+    let max_rows = ((height.saturating_sub(fixed + 32)) / SETTINGS_ROW_HEIGHT)
+        .clamp(1, SETTINGS_MAX_ROWS as u32) as usize;
+    let rows_visible = row_count.clamp(1, max_rows);
+    let panel_height = fixed + rows_visible as u32 * SETTINGS_ROW_HEIGHT;
+    let panel_y = height.saturating_sub(panel_height) / 3;
+    SettingsLayout {
+        panel_x: width.saturating_sub(panel_width) / 2,
+        panel_y,
+        panel_width,
+        panel_height,
+        rows_y: panel_y + SETTINGS_HEADER_HEIGHT,
+        rows_visible,
+    }
+}
+
+impl SettingsLayout {
+    pub fn row_at(&self, x: f64, y: f64) -> Option<usize> {
+        if x < self.panel_x as f64 || x >= (self.panel_x + self.panel_width) as f64 {
+            return None;
+        }
+        if y < self.rows_y as f64 {
+            return None;
+        }
+        let row = ((y - self.rows_y as f64) / SETTINGS_ROW_HEIGHT as f64) as usize;
+        (row < self.rows_visible).then_some(row)
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.panel_x as f64
+            && x < (self.panel_x + self.panel_width) as f64
+            && y >= self.panel_y as f64
+            && y < (self.panel_y + self.panel_height) as f64
+    }
+
+    /// True when `x` is in the right-hand value area of a row
+    /// (clicking there changes the value; clicking the label only
+    /// selects).
+    pub fn in_value_area(&self, x: f64) -> bool {
+        x >= (self.panel_x + self.panel_width * 3 / 5) as f64
+    }
+}
+
+/// Render the settings overlay into an ARGB8888 pixel buffer.
+/// The area outside the panel is the palette's translucent overlay.
+pub fn draw_settings(
+    width: u32,
+    height: u32,
+    state: &SettingsState,
+    font: Option<&fontdue::Font>,
+    clock: &str,
+    palette: &Palette,
+) -> Vec<u32> {
+    let mut canvas = Canvas::with_background(width, height, palette.overlay);
+    if width == 0 || height == 0 {
+        return canvas.pixels;
+    }
+    let layout = settings_layout(width, height, SETTING_ITEMS.len());
+    let (px, py, pw, ph) = (
+        layout.panel_x,
+        layout.panel_y,
+        layout.panel_width,
+        layout.panel_height,
+    );
+
+    canvas.fill_rect(px, py, pw, ph, palette.bg);
+    canvas.fill_rect(px, py, pw, 2, palette.accent);
+    canvas.fill_rect(px, py + ph - 2, pw, 2, palette.accent);
+    canvas.fill_rect(px, py, 2, ph, palette.accent);
+    canvas.fill_rect(px + pw - 2, py, 2, ph, palette.accent);
+
+    let inner_x = px + SETTINGS_PADDING;
+    let inner_width = pw - SETTINGS_PADDING * 2;
+
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + 32,
+        22.0,
+        "運転台 SETTINGS",
+        palette.accent,
+        inner_width,
+    );
+    let clock_width = text_width(font, clock, 20.0);
+    canvas.draw_text_any(
+        font,
+        px + pw - SETTINGS_PADDING - clock_width,
+        py + 32,
+        20.0,
+        clock,
+        palette.accent,
+        clock_width,
+    );
+    canvas.fill_rect(
+        inner_x,
+        py + SETTINGS_HEADER_HEIGHT - 6,
+        inner_width,
+        1,
+        palette.dim,
+    );
+
+    let (start, visible) = state.visible(layout.rows_visible);
+    for (position, item) in visible.iter().enumerate() {
+        let index = start + position;
+        let row_y = layout.rows_y + position as u32 * SETTINGS_ROW_HEIGHT;
+        let baseline = row_y + 24;
+        let selected = index == state.selected;
+        if selected {
+            canvas.fill_rect(px + 2, row_y, pw - 4, SETTINGS_ROW_HEIGHT, palette.accent);
+        }
+        let main_color = if selected {
+            palette.on_accent
+        } else {
+            palette.accent
+        };
+        let sub_color = if selected {
+            palette.on_accent
+        } else {
+            palette.dim
+        };
+        // Value on the right, with ◀ ▶ affordance on the selected row.
+        let value = if selected {
+            format!("◀ {} ▶", item.value_label(&state.config))
+        } else {
+            item.value_label(&state.config)
+        };
+        let value_max = inner_width * 2 / 5;
+        let value_width = text_width(font, &value, 17.0).min(value_max);
+        canvas.draw_text_any(
+            font,
+            inner_x,
+            baseline,
+            18.0,
+            item.label(),
+            main_color,
+            inner_width.saturating_sub(value_width + 24),
+        );
+        // Config key name after the label, dimmed.
+        let label_width = text_width(font, item.label(), 18.0);
+        canvas.draw_text_any(
+            font,
+            inner_x + label_width + 12,
+            baseline,
+            14.0,
+            item.key(),
+            sub_color,
+            inner_width.saturating_sub(label_width + value_width + 36),
+        );
+        canvas.draw_text_any(
+            font,
+            px + pw - SETTINGS_PADDING - value_width,
+            baseline,
+            17.0,
+            &value,
+            main_color,
+            value_max,
+        );
+    }
+
+    // Footer: status (save result / restart note) + key hints.
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + ph - 34,
+        15.0,
+        &state.status,
+        palette.accent,
+        inner_width,
+    );
+    canvas.draw_text_any(
+        font,
+        inner_x,
+        py + ph - 10,
+        14.0,
+        "←→/Enter: 変更して保存    ↑↓/Tab: 選択    Esc: 閉じる",
+        palette.dim,
+        inner_width,
+    );
+
+    canvas.pixels
+}
+
+// ---------------------------------------------------------------------
 // Notifications （車内放送） drawing
 // ---------------------------------------------------------------------
 
@@ -1505,6 +1720,7 @@ enum WindowKind {
     Bar,
     Launcher,
     Overview,
+    Settings,
     Notifications,
 }
 
@@ -1603,6 +1819,7 @@ impl LayerWindow {
                 WindowKind::Bar => "bar",
                 WindowKind::Launcher => "launcher",
                 WindowKind::Overview => "overview",
+                WindowKind::Settings => "settings",
                 WindowKind::Notifications => "notifications",
             };
             let path = format!("{dir}/gauge-{name}-{}-{slot_index}.shm", std::process::id());
@@ -1678,6 +1895,8 @@ struct Shell {
     launcher_state: Option<LauncherState>,
     overview: Option<LayerWindow>,
     overview_state: Option<OverviewState>,
+    settings: Option<LayerWindow>,
+    settings_state: Option<SettingsState>,
     /// Notification card stack surface (created on demand).
     notifications: Option<LayerWindow>,
     /// Shared with the D-Bus service thread.
@@ -1704,6 +1923,7 @@ struct Shell {
     pointer_pos: (f64, f64),
     pointer_on_launcher: bool,
     pointer_on_overview: bool,
+    pointer_on_settings: bool,
     pointer_on_notifications: bool,
     /// Key currently held for auto-repeat, and when it next repeats.
     repeat: Option<(u32, Instant)>,
@@ -1713,6 +1933,10 @@ struct Shell {
     pending_close_launcher: bool,
     pending_overview_activate: bool,
     pending_close_overview: bool,
+    pending_close_settings: bool,
+    /// Set when the theme changed in the 運転台, so the main loop
+    /// can recolour the shell immediately.
+    pending_theme: Option<Theme>,
     /// Seq of the last command written to command.json.
     command_seq: u64,
 }
@@ -1731,6 +1955,8 @@ impl Shell {
             launcher_state: None,
             overview: None,
             overview_state: None,
+            settings: None,
+            settings_state: None,
             notifications: None,
             notification_store: Arc::new(Mutex::new(NotificationStore::new())),
             notification_service: None,
@@ -1745,12 +1971,15 @@ impl Shell {
             pointer_pos: (0.0, 0.0),
             pointer_on_launcher: false,
             pointer_on_overview: false,
+            pointer_on_settings: false,
             pointer_on_notifications: false,
             repeat: None,
             pending_launch: false,
             pending_close_launcher: false,
             pending_overview_activate: false,
             pending_close_overview: false,
+            pending_close_settings: false,
+            pending_theme: None,
             command_seq: 0,
         }
     }
@@ -1760,6 +1989,7 @@ impl Shell {
             WindowKind::Bar => self.bar.as_mut(),
             WindowKind::Launcher => self.launcher.as_mut(),
             WindowKind::Overview => self.overview.as_mut(),
+            WindowKind::Settings => self.settings.as_mut(),
             WindowKind::Notifications => self.notifications.as_mut(),
         }
     }
@@ -1772,6 +2002,12 @@ impl Shell {
 
     fn mark_overview_dirty(&mut self) {
         if let Some(window) = &mut self.overview {
+            window.dirty = true;
+        }
+    }
+
+    fn mark_settings_dirty(&mut self) {
+        if let Some(window) = &mut self.settings {
             window.dirty = true;
         }
     }
@@ -1841,6 +2077,74 @@ impl Shell {
             },
             _ => false,
         }
+    }
+
+    /// Handle one key press while the settings overlay is open.
+    /// Returns true if the key is repeatable (arrows, Tab).
+    fn settings_key(&mut self, keycode: u32) -> bool {
+        let shift = self.modifiers & MOD_SHIFT != 0;
+        let ctrl = self.modifiers & MOD_CTRL != 0;
+        match keycode {
+            KEY_ESC => {
+                self.pending_close_settings = true;
+                false
+            }
+            KEY_UP => {
+                if let Some(state) = &mut self.settings_state {
+                    state.move_selection(-1);
+                }
+                self.mark_settings_dirty();
+                true
+            }
+            KEY_DOWN | KEY_TAB => {
+                if let Some(state) = &mut self.settings_state {
+                    state.move_selection(if shift && keycode == KEY_TAB { -1 } else { 1 });
+                }
+                self.mark_settings_dirty();
+                true
+            }
+            KEY_LEFT => {
+                self.adjust_settings(-1);
+                true
+            }
+            KEY_RIGHT | KEY_ENTER | KEY_KP_ENTER => {
+                self.adjust_settings(1);
+                keycode == KEY_RIGHT
+            }
+            _ if ctrl => match keycode_to_char(keycode, false) {
+                Some('n') => {
+                    if let Some(state) = &mut self.settings_state {
+                        state.move_selection(1);
+                    }
+                    self.mark_settings_dirty();
+                    true
+                }
+                Some('p') => {
+                    if let Some(state) = &mut self.settings_state {
+                        state.move_selection(-1);
+                    }
+                    self.mark_settings_dirty();
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Change the selected setting and save it to the config file.
+    fn adjust_settings(&mut self, direction: i32) {
+        let path = crate::config::config_path();
+        let changed = self
+            .settings_state
+            .as_mut()
+            .and_then(|state| state.adjust_selected(direction, path.as_deref()));
+        if changed == Some(SettingItem::Theme)
+            && let Some(state) = &self.settings_state
+        {
+            self.pending_theme = Some(state.config.theme);
+        }
+        self.mark_settings_dirty();
     }
 
     /// Handle one key press while the launcher is open.
@@ -2067,7 +2371,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Shell {
                 ..
             } => {
                 use wayland_client::WEnum;
-                if state.launcher.is_none() && state.overview.is_none() {
+                if state.launcher.is_none() && state.overview.is_none() && state.settings.is_none()
+                {
                     return;
                 }
                 match key_state {
@@ -2076,6 +2381,8 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Shell {
                         // the same time.
                         let repeatable = if state.launcher.is_some() {
                             state.launcher_key(key)
+                        } else if state.settings.is_some() {
+                            state.settings_key(key)
                         } else {
                             state.overview_key(key)
                         };
@@ -2129,6 +2436,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                     .overview
                     .as_ref()
                     .is_some_and(|window| window.surface == surface);
+                state.pointer_on_settings = state
+                    .settings
+                    .as_ref()
+                    .is_some_and(|window| window.surface == surface);
                 state.pointer_on_notifications = state
                     .notifications
                     .as_ref()
@@ -2138,6 +2449,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
             wl_pointer::Event::Leave { .. } => {
                 state.pointer_on_launcher = false;
                 state.pointer_on_overview = false;
+                state.pointer_on_settings = false;
                 state.pointer_on_notifications = false;
             }
             wl_pointer::Event::Motion {
@@ -2159,6 +2471,21 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                         if index != overview_state.selected {
                             overview_state.select(index);
                             state.mark_overview_dirty();
+                        }
+                    }
+                }
+                // Hover selects the row under the pointer (settings).
+                if state.pointer_on_settings
+                    && let Some(window) = &state.settings
+                    && let Some(settings_state) = &mut state.settings_state
+                {
+                    let layout = settings_layout(window.width, window.height, SETTING_ITEMS.len());
+                    if let Some(row) = layout.row_at(surface_x, surface_y) {
+                        let (start, _) = settings_state.visible(layout.rows_visible);
+                        let index = start + row;
+                        if index != settings_state.selected {
+                            settings_state.select(index);
+                            state.mark_settings_dirty();
                         }
                     }
                 }
@@ -2191,6 +2518,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                     || button_state != WEnum::Value(wl_pointer::ButtonState::Pressed)
                     || (!state.pointer_on_launcher
                         && !state.pointer_on_overview
+                        && !state.pointer_on_settings
                         && !state.pointer_on_notifications)
                 {
                     return;
@@ -2247,6 +2575,41 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Shell {
                         {
                             overview_state.select(index);
                             state.pending_overview_activate = true;
+                        }
+                    }
+                    return;
+                }
+                if state.pointer_on_settings {
+                    let Some(window) = &state.settings else {
+                        return;
+                    };
+                    let layout = settings_layout(window.width, window.height, SETTING_ITEMS.len());
+                    if !layout.contains(x, y) {
+                        state.pending_close_settings = true;
+                        return;
+                    }
+                    if let Some(row) = layout.row_at(x, y) {
+                        let start = state
+                            .settings_state
+                            .as_ref()
+                            .map(|settings_state| settings_state.visible(layout.rows_visible).0)
+                            .unwrap_or(0);
+                        if let Some(settings_state) = &mut state.settings_state {
+                            settings_state.select(start + row);
+                        }
+                        // Clicking the value area changes the value
+                        // (left half = previous, right half = next);
+                        // clicking the label only selects.
+                        if layout.in_value_area(x) {
+                            let direction =
+                                if x < (layout.panel_x + layout.panel_width * 4 / 5) as f64 {
+                                    -1
+                                } else {
+                                    1
+                                };
+                            state.adjust_settings(direction);
+                        } else {
+                            state.mark_settings_dirty();
                         }
                     }
                     return;
@@ -2403,6 +2766,7 @@ fn create_overlay(
 /// focus. Closes the overview first (never both at once).
 fn open_launcher(shell: &mut Shell, qh: &QueueHandle<Shell>) {
     close_overview(shell);
+    close_settings(shell);
     let Some(window) = create_overlay(shell, qh, WindowKind::Launcher, "gauge-launcher") else {
         return;
     };
@@ -2430,6 +2794,7 @@ fn close_launcher(shell: &mut Shell) {
 /// snapshot. Closes the launcher first (never both at once).
 fn open_overview(shell: &mut Shell, qh: &QueueHandle<Shell>, state: &ShellState) {
     close_launcher(shell);
+    close_settings(shell);
     let Some(window) = create_overlay(shell, qh, WindowKind::Overview, "gauge-overview") else {
         return;
     };
@@ -2455,6 +2820,33 @@ fn close_overview(shell: &mut Shell) {
     shell.pending_overview_activate = false;
     shell.pending_close_overview = false;
     shell.pointer_on_overview = false;
+}
+
+/// Open the settings overlay （運転台）: reload the config file
+/// (so hand edits since startup are honoured) and create an
+/// overlay-layer surface. Closes the launcher / overview first
+/// (never more than one overlay at once).
+fn open_settings(shell: &mut Shell, qh: &QueueHandle<Shell>) {
+    close_launcher(shell);
+    close_overview(shell);
+    let Some(window) = create_overlay(shell, qh, WindowKind::Settings, "gauge-settings") else {
+        return;
+    };
+    eprintln!("gauge-shell: settings open （運転台）");
+    shell.settings_state = Some(SettingsState::new(Config::load()));
+    shell.repeat = None;
+    shell.pending_close_settings = false;
+    shell.settings = Some(window);
+}
+
+fn close_settings(shell: &mut Shell) {
+    if let Some(mut window) = shell.settings.take() {
+        window.destroy();
+    }
+    shell.settings_state = None;
+    shell.repeat = None;
+    shell.pending_close_settings = false;
+    shell.pointer_on_settings = false;
 }
 
 /// Create the notification stack surface: overlay layer (visible
@@ -2592,7 +2984,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let position = config.bar_position;
     // 塗装テーマ: built once from the config and passed to every
     // draw call below (no global colour state).
-    let palette = config.theme.palette();
+    let mut palette = config.theme.palette();
 
     let connection = Connection::connect_to_env()
         .map_err(|e| format!("gauge-shell: cannot connect to compositor: {e}"))?;
@@ -2686,6 +3078,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut current_state = read_state(&state_path).unwrap_or_default();
     let mut seen_launcher_toggle = current_state.launcher_toggle;
     let mut seen_overview_toggle = current_state.overview_toggle;
+    let mut seen_settings_toggle = current_state.settings_toggle;
     let mut current_clock = clock_string();
     let mut last_poll = Instant::now() - Duration::from_secs(1);
 
@@ -2709,6 +3102,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         if shell.overview.as_ref().is_some_and(|window| window.closed) {
             close_overview(&mut shell);
+        }
+        if shell.settings.as_ref().is_some_and(|window| window.closed) {
+            close_settings(&mut shell);
         }
         if shell
             .notifications
@@ -2794,14 +3190,31 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         if shell.pending_close_overview {
             close_overview(&mut shell);
         }
+        if shell.pending_close_settings {
+            close_settings(&mut shell);
+        }
+        // A theme change in the 運転台 recolours the shell at once
+        // (the saved value also applies on the next restart).
+        if let Some(theme) = shell.pending_theme.take() {
+            palette = theme.palette();
+            if let Some(bar) = &mut shell.bar {
+                bar.dirty = true;
+            }
+            shell.mark_launcher_dirty();
+            shell.mark_overview_dirty();
+            shell.mark_settings_dirty();
+            shell.mark_notifications_dirty();
+        }
 
         // Key auto-repeat while the launcher / overview is open.
-        if (shell.launcher.is_some() || shell.overview.is_some())
+        if (shell.launcher.is_some() || shell.overview.is_some() || shell.settings.is_some())
             && let Some((keycode, next)) = shell.repeat
             && Instant::now() >= next
         {
             if shell.launcher.is_some() {
                 shell.launcher_key(keycode);
+            } else if shell.settings.is_some() {
+                shell.settings_key(keycode);
             } else {
                 shell.overview_key(keycode);
             }
@@ -2818,8 +3231,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let workspace_changed = state.current != current_state.current;
                 let launcher_toggled = state.launcher_toggle != seen_launcher_toggle;
                 let overview_toggled = state.overview_toggle != seen_overview_toggle;
+                let settings_toggled = state.settings_toggle != seen_settings_toggle;
                 seen_launcher_toggle = state.launcher_toggle;
                 seen_overview_toggle = state.overview_toggle;
+                seen_settings_toggle = state.settings_toggle;
                 current_state = state;
                 if let Some(bar) = &mut shell.bar {
                     bar.dirty = true;
@@ -2841,14 +3256,25 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     } else {
                         open_overview(&mut shell, &qh, &current_state);
                     }
+                }
+                if settings_toggled {
+                    if shell.settings.is_some() {
+                        close_settings(&mut shell);
+                    } else {
+                        open_settings(&mut shell, &qh);
+                    }
                 } else if workspace_changed
                     && !launcher_toggled
-                    && (shell.launcher.is_some() || shell.overview.is_some())
+                    && !overview_toggled
+                    && (shell.launcher.is_some()
+                        || shell.overview.is_some()
+                        || shell.settings.is_some())
                 {
                     // 転線 (Super+digit) while an overlay is open:
                     // close it so focus lands on the new 番線.
                     close_launcher(&mut shell);
                     close_overview(&mut shell);
+                    close_settings(&mut shell);
                 }
                 // Live-refresh the overview (titles, windows
                 // opening/closing) while it stays open.
@@ -2867,6 +3293,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 shell.mark_launcher_dirty();
                 shell.mark_overview_dirty();
+                shell.mark_settings_dirty();
             }
         }
 
@@ -2914,6 +3341,21 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &palette,
             );
             window.present(WindowKind::Overview, &shm, &qh, &pixels);
+        }
+        if let Some(window) = &mut shell.settings
+            && window.dirty
+            && !window.frame_pending
+            && let Some(settings_state) = &shell.settings_state
+        {
+            let pixels = draw_settings(
+                window.width,
+                window.height,
+                settings_state,
+                shell.font.as_ref(),
+                &current_clock,
+                &palette,
+            );
+            window.present(WindowKind::Settings, &shm, &qh, &pixels);
         }
         if let Some(window) = &mut shell.notifications
             && window.dirty
@@ -2985,6 +3427,7 @@ mod tests {
             current,
             launcher_toggle: 0,
             overview_toggle: 0,
+            settings_toggle: 0,
             workspaces: occupied
                 .iter()
                 .map(|&occupied| WorkspaceState {
@@ -3170,6 +3613,7 @@ mod tests {
             current: 1,
             launcher_toggle: 0,
             overview_toggle: 1,
+            settings_toggle: 0,
             workspaces: vec![
                 WorkspaceState {
                     occupied: true,
@@ -3254,6 +3698,34 @@ mod tests {
             }
             std::fs::write(&path, ppm).unwrap();
         }
+    }
+
+    #[test]
+    fn settings_layout_and_draw() {
+        let mut settings = SettingsState::new(Config::default());
+        let layout = settings_layout(1280, 720, SETTING_ITEMS.len());
+        assert_eq!(layout.panel_width, 760);
+        assert!(layout.rows_visible < SETTING_ITEMS.len());
+        assert!(layout.contains(640.0, layout.panel_y as f64 + 10.0));
+        assert!(!layout.contains(10.0, 10.0));
+        assert_eq!(layout.row_at(640.0, layout.rows_y as f64 + 5.0), Some(0));
+        assert!(layout.in_value_area((layout.panel_x + layout.panel_width - 10) as f64));
+        assert!(!layout.in_value_area((layout.panel_x + 10) as f64));
+
+        let pixels = draw_settings(1280, 720, &settings, None, "12:34", &led());
+        assert_eq!(pixels.len(), 1280 * 720);
+        // Selected row is filled with the accent colour.
+        let row_y = layout.rows_y as usize + 2;
+        assert_eq!(pixels[row_y * 1280 + 640], led().accent);
+        // A bright theme recolours the panel background.
+        settings.config.theme = Theme::Tokkyu;
+        let palette = Theme::Tokkyu.palette();
+        let pixels = draw_settings(1280, 720, &settings, None, "12:34", &palette);
+        let panel_y = layout.panel_y as usize + 4;
+        assert_eq!(
+            pixels[panel_y * 1280 + layout.panel_x as usize + 4],
+            palette.bg
+        );
     }
 
     #[test]

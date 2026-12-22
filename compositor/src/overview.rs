@@ -319,6 +319,7 @@ mod tests {
             current: 0,
             launcher_toggle: 0,
             overview_toggle: 1,
+            settings_toggle: 0,
             workspaces: vec![
                 WorkspaceState {
                     occupied: true,

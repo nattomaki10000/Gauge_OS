@@ -880,6 +880,9 @@ Gauge OS が起動する形。実体は greetd ＋ greeter
 （tuigreet があればそれ、無ければ greetd 同梱の agreety）。
 Ubuntu 24.04 には tuigreet パッケージが無い可能性が高く、
 その場合は agreety（agetty 風の文字画面）になるのが正常。
+（2026-12-22 VM実地: ゲストは Ubuntu 26.04.1 で tuigreet あり。
+getty@tty1 と競合して文字が重なったため mask が必要で、
+mask 後 tuigreet からログインして Gauge 起動を確認済み）
 設定で止める類のものではなく、戻し方は下記の disable。
 
 前提: 最新アーティファクトが `~/gauge-comp` にあること
@@ -902,7 +905,9 @@ sh ~/guest-greetd-setup.sh
 （`Exec=/usr/local/bin/gauge-comp`、`DesktopNames=Gauge`）と
 `/etc/greetd/config.toml`（vt=1、greeter ユーザーは
 `_greetd` 等を自動検出）を書き、`systemctl enable greetd` と
-既定ターゲットの graphical.target 化まで行う。
+既定ターゲットの graphical.target 化と、VT1 の通常ログイン
+（getty@tty1）の mask まで行う（mask しないと getty と
+tuigreet が同じ画面を取り合い、文字が重なって打てなくなる）。
 **即時起動はしない**ので、実行直後は何も変わらない。
 既存設定は `.bak-gauge` に退避される。
 最後に出る診断ブロックをそのまま貼り返してほしい。
@@ -938,6 +943,7 @@ sh ~/guest-greetd-setup.sh
 
   ```sh
   sudo systemctl disable greetd
+  sudo systemctl unmask getty@tty1.service
   sudo systemctl set-default multi-user.target
   sudo reboot
   ```
@@ -948,6 +954,12 @@ sh ~/guest-greetd-setup.sh
 
 うまくいかない場合:
 
+- ログイン画面の文字が重なる／打てない: getty@tty1 との競合。
+  VM画面では打たず、ホストから SSH で入って
+  `sudo systemctl mask getty@tty1.service` と
+  `sudo systemctl restart greetd` を実行する
+  （現行スクリプトは mask 済みなので、旧スクリプトで
+  セットアップした場合のみ）
 - スクリプトが「tuigreet パッケージなし」と言う: Ubuntu 24.04
   では想定内。agreety で進む。ログイン画面が文字だけでも
   故障ではない
@@ -1027,6 +1039,72 @@ theme = "tokkyu"
   どの画面（バー／ランチャー／編成表／車内放送）のどこかと
   `theme` の値、画面の写真を記録する
 
+## 20. 運転台（設定画面、Phase 3）
+
+`Super+,`（カンマ）で運転台（設定画面）を開閉する。安全に
+編集できる21項目（塗装テーマ、発車標バーの位置/高さ/
+インジケーター、車内放送、番線数、初期レイアウト、バックエンド、
+各種キー・機能のON/OFF）を一覧表示し、変更はその場で
+`~/.config/gauge/config.toml` へ保存される。コマンド/パス系
+（`terminal`、`shell_command`、`input_method_command`、
+`screenshot_dir`、`lock_command`）は一覧に出ない（直接編集）。
+塗装テーマだけはシェルに即時反映され、それ以外は gauge-comp の
+再起動後に反映される（画面下部にも表示される）。
+
+前提: 運転台入りの新しいアーティファクトで TTY から直接起動
+（§7と同じ。greetd 経由でも可）。確認前に設定ファイルの
+バックアップを取っておくと戻しやすい:
+
+```sh
+cp ~/.config/gauge/config.toml ~/.config/gauge/config.toml.bak 2>/dev/null; echo ok
+```
+
+確認:
+
+- [ ] `Super+,` で「運転台 SETTINGS」パネルが開き、項目が
+      日本語ラベル＋キー名＋現在値で並ぶ（選択行は塗装色の帯、
+      値に ◀ ▶ が付く）。`Esc` / もう一度 `Super+,` /
+      パネル外クリックで閉じる
+- [ ] 上下キー・Tab / Shift+Tab・Ctrl+N / Ctrl+P で選択が動き、
+      端で回る。マウスホバーでも選択が追従する
+- [ ] 塗装テーマの行で ←→ を押すと値が変わり、運転台と
+      発車標バーの色がその場で切り替わる。下部に
+      「保存しました（塗装はすぐ反映されます）」と出る
+- [ ] ON/OFF 項目（例: 車内放送）で Enter を押すと ON/OFF が
+      切り替わり、下部に「保存しました（再起動後に
+      反映されます）」と出る。値エリアのクリックでも変わる
+      （左寄り=前、右寄り=次。ラベル側クリックは選択のみ）
+- [ ] 番線の数・バーの高さが ←→ で増減し、範囲（1..=16 /
+      16..=128）で止まる
+- [ ] 閉じてから foot で設定ファイルを見ると、変更したキーだけが
+      書き換わり、他の行・コメントは残っている:
+
+```sh
+cat ~/.config/gauge/config.toml
+~/gauge-comp --check-config
+```
+
+- [ ] `--check-config` が警告なし（結果: OK）で、変更した値が
+      実効設定に出る
+- [ ] gauge-comp を再起動すると、塗装以外の変更（例: バーの
+      位置・番線数・OFFにした機能）も反映される
+- [ ] ランチャー（Super+D）や編成表（Super+O）を開いた状態で
+      `Super+,` を押すと運転台に切り替わり、逆も同様。
+      運転台表示中に転線（Super+数字）すると閉じる
+- [ ] （任意）設定に `settings_key = false` と書いて再起動すると
+      `Super+,` で開かなくなる（戻すときは行を消すか true にする）
+
+うまくいかない場合:
+
+- 開かない: 発車標バー（シェル）が出ているか、設定
+  `settings_key`、起動ログの `settings toggle` /
+  `settings open` の行を記録する。外部シェル
+  （`shell_command`）では運転台は出ない
+- 保存できない旨が下部に出る: その文面と
+  `ls -la ~/.config/gauge/` の出力を記録する
+- 色が即時反映されない／文字が読めない: どのテーマで
+  どの画面かと、画面の写真を記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -1050,6 +1128,7 @@ theme = "tokkyu"
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
 | 画面共有が始まらない／映像が出ない | §17。`guest-portal-setup.sh` の診断ブロック、`journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr`、起動ログの `linux-dmabuf global` / `portal session environment` の行を記録する |
 | 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
+| Super+,で運転台が開かない | §20。発車標バー（シェル）が出ているか、設定 `settings_key`、起動ログの `settings toggle` の行を確認する（外部シェルでは出ない） |
 | 再起動後にログイン画面が出ない／ログイン後すぐ戻る | §18。`Ctrl+Alt+F2` で別VTへ逃げて `journalctl -b -u greetd` を記録。戻すなら `sudo systemctl disable greetd` ＋ `sudo systemctl set-default multi-user.target` して再起動（SSHからでも可） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
