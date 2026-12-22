@@ -169,8 +169,8 @@
       実効設定と警告を表示、通常起動時も警告をログへ、
       `session/config.toml.example` 追加。2026-12-21 push、
       commit `3c6d7df`・Build #16 Success。VMでの表示確認は残る）
-- [ ] greetd ログインセッション（2026-12-22 push、
-      commit `06612c8`・Build #17 Success・VM確認待ち。ゲスト用 `guest-greetd-setup.sh`（冪等、
+- [x] greetd ログインセッション（2026-12-22 push、
+      commit `06612c8`・Build #17 Success。2026-12-22 VM確認済み: getty@tty1 と競合して文字が重なったため mask が必要で、mask 後 tuigreet からログインして Gauge 起動を確認。スクリプトへの mask 追加はローカル修正済み・未push。ゲスト用 `guest-greetd-setup.sh`（冪等、
       `--check` 付き）で greetd（＋あれば tuigreet、無ければ
       同梱 agreety。Ubuntu 24.04 には tuigreet が無い可能性が
       高い）を導入し、`~/gauge-comp` を
@@ -186,7 +186,7 @@
 
 ### Phase 3: 独自性 — 進行中 🚧
 
-- [ ] 塗装テーマ（ローカル実装済み・未push・VM未確認。設定
+- [x] 塗装テーマ（2026-12-22 push、commit `198490f`・Build #18 Success。VMでテーマが変わることを確認済み。設定
       `theme` で内蔵シェルの色を切替: `led`（発車標LED、既定・
       従来の黒地・LED橙のまま）/ `tokkyu`（国鉄特急色）/
       `kamotsu`（貨物更新色）/ `sl`（蒸気機関車）/

@@ -247,6 +247,8 @@ echo "--- systemctl enable ---"
 PREV_DEFAULT="$(systemctl get-default 2>/dev/null || echo unknown)"
 echo "現在の既定ターゲット: $PREV_DEFAULT"
 sudo systemctl enable greetd
+# VT1 の getty と tuigreet が同じ画面を取り合うと文字が重なるため止める
+sudo systemctl mask getty@tty1.service
 if [ "$PREV_DEFAULT" != "graphical.target" ]; then
     # greetd.service は graphical.target で起動する想定。
     # Ubuntu Server 既定の multi-user.target のままだと
@@ -268,6 +270,7 @@ echo
 echo "逃げ道（ログイン画面が出ない／固まったとき）:"
 echo "  Ctrl+Alt+F2 で別VTへ → TTYログイン →"
 echo "    sudo systemctl disable greetd"
+echo "    sudo systemctl unmask getty@tty1.service"
 echo "    sudo systemctl set-default multi-user.target"
 echo "  して再起動すれば従来のTTYログインに戻ります。"
 echo "  ログ確認: journalctl -b -u greetd"
