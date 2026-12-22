@@ -873,6 +873,96 @@ PipeWire/WirePlumber のユーザーサービスを enable して、
   `systemctl --user status pipewire wireplumber` の出力を記録する
 
 
+## 18. greetd ログインセッション（Phase 2 最後）
+
+再起動すると VT1 にログイン画面が出て、ユーザー名・パスワードで
+Gauge OS が起動する形。実体は greetd ＋ greeter
+（tuigreet があればそれ、無ければ greetd 同梱の agreety）。
+Ubuntu 24.04 には tuigreet パッケージが無い可能性が高く、
+その場合は agreety（agetty 風の文字画面）になるのが正常。
+設定で止める類のものではなく、戻し方は下記の disable。
+
+前提: 最新アーティファクトが `~/gauge-comp` にあること
+（スクリプトが `/usr/local/bin/gauge-comp` へ install する。
+以後アーティファクトを差し替えたらスクリプトを再実行して
+`/usr/local/bin` 側も更新する）。まずセットアップスクリプトを
+コピーして実行する（SSH越しでも可、冪等、sudo が必要）:
+
+```sh
+# ホストから
+scp guest-greetd-setup.sh tooru@<ゲストIP>:~/
+# ゲストで（SSHでもfootでも）
+sh ~/guest-greetd-setup.sh --check   # まず確認だけ（何も変えない）
+sh ~/guest-greetd-setup.sh
+```
+
+スクリプトは apt で greetd（＋あれば tuigreet）を入れ、
+`~/gauge-comp` を `/usr/local/bin/gauge-comp` へ install し、
+`/usr/share/wayland-sessions/gauge.desktop`
+（`Exec=/usr/local/bin/gauge-comp`、`DesktopNames=Gauge`）と
+`/etc/greetd/config.toml`（vt=1、greeter ユーザーは
+`_greetd` 等を自動検出）を書き、`systemctl enable greetd` と
+既定ターゲットの graphical.target 化まで行う。
+**即時起動はしない**ので、実行直後は何も変わらない。
+既存設定は `.bak-gauge` に退避される。
+最後に出る診断ブロックをそのまま貼り返してほしい。
+
+確認（スクリプト実行後）:
+
+- [ ] 診断ブロックで greetd（と tuigreet か agreety）が見つかり、
+      `greetd is-enabled: enabled`、default target が
+      `graphical.target` になっている
+- [ ] `sudo reboot` すると VT1 にログイン画面が出る
+      （tuigreet: 時計付きの画面、F3 でセッション一覧に
+      「Gauge OS」が出る／agreety: `login:` の文字画面）
+- [ ] ユーザー名とパスワードを入れると Gauge OS が起動し、
+      発車標バーと foot が出て文字が打てる（§7 と同じ状態）
+- [ ] foot で `echo $XDG_CURRENT_DESKTOP $XDG_SESSION_DESKTOP`
+      が `Gauge gauge` になる。日本語入力（§8）・ランチャー
+      （§10）等も通常通り使える
+- [ ] 間違ったパスワードではログインできず、ログイン画面に
+      戻る／留まる
+- [ ] `Super+Shift+Q` で gauge-comp を終了するとログイン画面に
+      戻り、もう一度ログインできる
+- [ ] ログイン中に `Ctrl+Alt+F2` で別VTのTTYログインに移れ、
+      `Ctrl+Alt+F1` で Gauge に戻って固まらない
+      （ホストにキーが取られる場合は virt-manager の
+      「キーの送信」から送る）
+
+詰まったときの逃げ道（重要）:
+
+- ログイン画面が出ない／黒画面／固まる:
+  `Ctrl+Alt+F2` で別VTへ逃げ、TTYログインして
+  `journalctl -b -u greetd` の出力を記録する
+- 従来のTTYログインに戻す（別VTかSSHから）:
+
+  ```sh
+  sudo systemctl disable greetd
+  sudo systemctl set-default multi-user.target
+  sudo reboot
+  ```
+
+- 別VTにも行けない場合は VM を再起動し、SSH から上の
+  disable を実行する（SSH は greetd と無関係に使える）。
+  その旨と画面の写真を記録する
+
+うまくいかない場合:
+
+- スクリプトが「tuigreet パッケージなし」と言う: Ubuntu 24.04
+  では想定内。agreety で進む。ログイン画面が文字だけでも
+  故障ではない
+- スクリプトが途中で中止する: 中止理由の行と診断ブロック
+  （`--check` の出力）を記録する。中止時は有効化していない
+  ので再起動しても従来通り
+- ログイン画面は出るがログイン後にすぐ戻る:
+  gauge-comp が即終了している。別VT/SSH で
+  `journalctl -b -u greetd` と `/usr/local/bin/gauge-comp` の
+  有無・実行可否（`ls -l`）を記録する。アーティファクトを
+  差し替えたのにスクリプトを再実行していない場合は古い
+  `/usr/local/bin/gauge-comp` が起動する
+- パスワードが通らない: Caps Lock、キーボードレイアウトを
+  確認し、別VTで同じパスワードでログインできるか記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -896,6 +986,7 @@ PipeWire/WirePlumber のユーザーサービスを enable して、
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
 | 画面共有が始まらない／映像が出ない | §17。`guest-portal-setup.sh` の診断ブロック、`journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr`、起動ログの `linux-dmabuf global` / `portal session environment` の行を記録する |
 | 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
+| 再起動後にログイン画面が出ない／ログイン後すぐ戻る | §18。`Ctrl+Alt+F2` で別VTへ逃げて `journalctl -b -u greetd` を記録。戻すなら `sudo systemctl disable greetd` ＋ `sudo systemctl set-default multi-user.target` して再起動（SSHからでも可） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
 
