@@ -31,7 +31,9 @@
 //!   stack empties. Setting `notifications = false` disables the
 //!   service entirely.
 //!
-//! Black background, LED orange foreground. The bar is drawn with a
+//! Colours come from the 塗装テーマ (`theme` in the config, see
+//! [`Palette`]); the default `led` theme is black background, LED
+//! orange foreground. The bar is drawn with a
 //! built-in bitmap font; the launcher uses a system font (IPAexGothic
 //! / Noto CJK / DejaVu) via fontdue when one is found, falling back
 //! to the bitmap font.
@@ -61,7 +63,7 @@ use wayland_client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 use crate::{
-    config::{BarPosition, Config, LayoutMode},
+    config::{BarPosition, Config, LayoutMode, Theme},
     indicators::{Indicators, fit_segments, spawn_poller},
     launcher::LauncherState,
     notifications::{
@@ -78,11 +80,109 @@ use crate::{
 // Drawing (pure, unit-tested)
 // ---------------------------------------------------------------------
 
-/// LED orange on black, departure-board style. ARGB8888 values.
-pub const COLOR_BG: u32 = 0xFF00_0000;
-pub const COLOR_LED: u32 = 0xFFFF_8000;
-pub const COLOR_DIM: u32 = 0xFF7A_3D00;
-pub const COLOR_DARK: u32 = 0xFF1A_0D00;
+/// Colour palette of one 塗装テーマ (see [`Theme`]). All values
+/// are ARGB8888; every field is opaque (`alpha = 0xFF`) except
+/// `overlay`, the translucent wash outside the launcher /
+/// overview panels. Drawing functions take a `&Palette`, built
+/// once at shell startup from `config.theme` — there is no
+/// global colour state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Palette {
+    /// Panel / bar background.
+    pub bg: u32,
+    /// Main foreground: borders, highlights, clock, headings.
+    pub accent: u32,
+    /// Dimmed foreground: inactive 番線, comments, hints.
+    pub dim: u32,
+    /// Text / marks drawn on top of an `accent` highlight.
+    pub on_accent: u32,
+    /// Notification body text.
+    pub text: u32,
+    /// Critical-notification border / header.
+    pub alert: u32,
+    /// Critical-notification summary text.
+    pub alert_text: u32,
+    /// Critical-notification card background.
+    pub critical_bg: u32,
+    /// Translucent wash outside the launcher / overview panel.
+    pub overlay: u32,
+    /// Low-urgency notification summary text.
+    pub summary_low: u32,
+}
+
+impl Theme {
+    /// The colours of this theme. `Led` reproduces the original
+    /// hard-coded departure-board colours exactly.
+    pub fn palette(self) -> Palette {
+        match self {
+            // 発車標LED (default; the pre-theme colours verbatim).
+            Self::Led => Palette {
+                bg: 0xFF00_0000,
+                accent: 0xFFFF_8000,
+                dim: 0xFF7A_3D00,
+                on_accent: 0xFF1A_0D00,
+                text: 0xFFFF_C98A,
+                alert: 0xFFFF_4040,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFF1A_0505,
+                overlay: 0x9900_0000,
+                summary_low: 0xFFCC_7000,
+            },
+            // 国鉄特急色: cream + vermilion.
+            Self::Tokkyu => Palette {
+                bg: 0xFFF3_E5C3,
+                accent: 0xFFC7_3E2C,
+                dim: 0xFFA6_8B5B,
+                on_accent: 0xFFFF_F8E7,
+                text: 0xFF40_2E1E,
+                alert: 0xFFB0_0020,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFFF7_DAD2,
+                overlay: 0x99F3_E5C3,
+                summary_low: 0xFF8A_6D3B,
+            },
+            // 貨物更新色: light grey + blue.
+            Self::Kamotsu => Palette {
+                bg: 0xFFD9_DEE3,
+                accent: 0xFF2E_6DA4,
+                dim: 0xFF7C_8DA0,
+                on_accent: 0xFFFF_FFFF,
+                text: 0xFF1C_2B3A,
+                alert: 0xFFC6_2828,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFFF6_DEDC,
+                overlay: 0x99D9_DEE3,
+                summary_low: 0xFF4A_6478,
+            },
+            // 蒸気機関車: near-black + brass gold.
+            Self::Sl => Palette {
+                bg: 0xFF0A_0A0A,
+                accent: 0xFFC9_A227,
+                dim: 0xFF5C_4D1F,
+                on_accent: 0xFF14_1005,
+                text: 0xFFE8_DCC0,
+                alert: 0xFFFF_5040,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFF1A_0505,
+                overlay: 0x9900_0000,
+                summary_low: 0xFFA8_842C,
+            },
+            // 新幹線: white + blue.
+            Self::Shinkansen => Palette {
+                bg: 0xFFF7_F9FA,
+                accent: 0xFF00_5BAC,
+                dim: 0xFF8A_A5B8,
+                on_accent: 0xFFFF_FFFF,
+                text: 0xFF14_324F,
+                alert: 0xFFD3_2F2F,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFFFD_ECEA,
+                overlay: 0x99F7_F9FA,
+                summary_low: 0xFF4A_708C,
+            },
+        }
+    }
+}
 
 /// 5x7 bitmap glyphs (digits, colon, ASCII capitals/symbols for
 /// the launcher's no-system-font fallback). Rows top to bottom,
@@ -188,14 +288,6 @@ struct Canvas {
 }
 
 impl Canvas {
-    fn new(width: u32, height: u32) -> Self {
-        Self {
-            width,
-            height,
-            pixels: vec![COLOR_BG; (width * height) as usize],
-        }
-    }
-
     fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: u32) {
         for row in y..(y + h).min(self.height) {
             for col in x..(x + w).min(self.width) {
@@ -228,8 +320,14 @@ impl Canvas {
 
 /// Render the bar without indicators (tests / previews).
 #[cfg(test)]
-pub fn draw_bar(width: u32, height: u32, state: &ShellState, clock: &str) -> Vec<u32> {
-    draw_bar_with_indicators(width, height, state, clock, &Indicators::default())
+pub fn draw_bar(
+    width: u32,
+    height: u32,
+    state: &ShellState,
+    clock: &str,
+    palette: &Palette,
+) -> Vec<u32> {
+    draw_bar_with_indicators(width, height, state, clock, &Indicators::default(), palette)
 }
 
 /// Like [`draw_bar`], with volume / brightness / network
@@ -242,8 +340,9 @@ pub fn draw_bar_with_indicators(
     state: &ShellState,
     clock: &str,
     indicators: &Indicators,
+    palette: &Palette,
 ) -> Vec<u32> {
-    let mut canvas = Canvas::new(width, height);
+    let mut canvas = Canvas::with_background(width, height, palette.bg);
     if width == 0 || height == 0 {
         return canvas.pixels;
     }
@@ -259,14 +358,14 @@ pub fn draw_bar_with_indicators(
         let is_current = index == state.current;
         if is_current {
             // Highlight: LED-orange block, dark number.
-            canvas.fill_rect(x, 2, cell_w, height - 4, COLOR_LED);
+            canvas.fill_rect(x, 2, cell_w, height - 4, palette.accent);
         }
         let color = if is_current {
-            COLOR_DARK
+            palette.on_accent
         } else if ws.occupied {
-            COLOR_LED
+            palette.accent
         } else {
-            COLOR_DIM
+            palette.dim
         };
         let label = (index + 1).to_string();
         let label_w = label.len() as u32 * 6 * scale - scale;
@@ -280,7 +379,11 @@ pub fn draw_bar_with_indicators(
                 text_y + 8 * scale,
                 dot,
                 dot,
-                if is_current { COLOR_DARK } else { COLOR_LED },
+                if is_current {
+                    palette.on_accent
+                } else {
+                    palette.accent
+                },
             );
         }
     }
@@ -291,7 +394,7 @@ pub fn draw_bar_with_indicators(
         .get(state.current)
         .map(|ws| ws.layout)
         .unwrap_or(LayoutMode::Floating);
-    draw_mode_symbol(&mut canvas, layout.mode_x, text_y, scale, mode);
+    draw_mode_symbol(&mut canvas, layout.mode_x, text_y, scale, mode, palette);
 
     // Indicators, right-aligned just left of the clock.
     let segments = indicators.segments();
@@ -309,7 +412,7 @@ pub fn draw_bar_with_indicators(
                 .clock_x
                 .saturating_sub(12 + total_chars as u32 * 6 * scale);
             for (segment, dim) in &fitted {
-                let color = if *dim { COLOR_DIM } else { COLOR_LED };
+                let color = if *dim { palette.dim } else { palette.accent };
                 canvas.draw_text(x, text_y, scale, segment, color);
                 x += (segment.chars().count() as u32 + 2) * 6 * scale;
             }
@@ -317,34 +420,41 @@ pub fn draw_bar_with_indicators(
     }
 
     // Clock, right-aligned.
-    canvas.draw_text(layout.clock_x, text_y, scale, clock, COLOR_LED);
+    canvas.draw_text(layout.clock_x, text_y, scale, clock, palette.accent);
 
     canvas.pixels
 }
 
-fn draw_mode_symbol(canvas: &mut Canvas, x: u32, y: u32, scale: u32, mode: LayoutMode) {
+fn draw_mode_symbol(
+    canvas: &mut Canvas,
+    x: u32,
+    y: u32,
+    scale: u32,
+    mode: LayoutMode,
+    palette: &Palette,
+) {
     let size = 7 * scale;
     match mode {
         LayoutMode::Floating => {
             // □ hollow square
-            canvas.fill_rect(x, y, size, scale, COLOR_LED);
-            canvas.fill_rect(x, y + size - scale, size, scale, COLOR_LED);
-            canvas.fill_rect(x, y, scale, size, COLOR_LED);
-            canvas.fill_rect(x + size - scale, y, scale, size, COLOR_LED);
+            canvas.fill_rect(x, y, size, scale, palette.accent);
+            canvas.fill_rect(x, y + size - scale, size, scale, palette.accent);
+            canvas.fill_rect(x, y, scale, size, palette.accent);
+            canvas.fill_rect(x + size - scale, y, scale, size, palette.accent);
         }
         LayoutMode::Tiling => {
             // 田 2x2 grid
             let half = size / 2;
-            canvas.fill_rect(x, y, size, scale, COLOR_LED);
-            canvas.fill_rect(x, y + size - scale, size, scale, COLOR_LED);
-            canvas.fill_rect(x, y + half, size, scale, COLOR_LED);
-            canvas.fill_rect(x, y, scale, size, COLOR_LED);
-            canvas.fill_rect(x + size - scale, y, scale, size, COLOR_LED);
-            canvas.fill_rect(x + half, y, scale, size, COLOR_LED);
+            canvas.fill_rect(x, y, size, scale, palette.accent);
+            canvas.fill_rect(x, y + size - scale, size, scale, palette.accent);
+            canvas.fill_rect(x, y + half, size, scale, palette.accent);
+            canvas.fill_rect(x, y, scale, size, palette.accent);
+            canvas.fill_rect(x + size - scale, y, scale, size, palette.accent);
+            canvas.fill_rect(x + half, y, scale, size, palette.accent);
         }
         LayoutMode::Fullscreen => {
             // ■ filled square
-            canvas.fill_rect(x, y, size, size, COLOR_LED);
+            canvas.fill_rect(x, y, size, size, palette.accent);
         }
     }
 }
@@ -644,15 +754,16 @@ impl LauncherLayout {
 }
 
 /// Render the launcher overlay into an ARGB8888 pixel buffer.
-/// The area outside the panel is translucent black.
+/// The area outside the panel is the palette's translucent overlay.
 pub fn draw_launcher(
     width: u32,
     height: u32,
     state: &LauncherState,
     font: Option<&fontdue::Font>,
     clock: &str,
+    palette: &Palette,
 ) -> Vec<u32> {
-    let mut canvas = Canvas::with_background(width, height, 0x9900_0000);
+    let mut canvas = Canvas::with_background(width, height, palette.overlay);
     if width == 0 || height == 0 {
         return canvas.pixels;
     }
@@ -664,12 +775,12 @@ pub fn draw_launcher(
         layout.panel_height,
     );
 
-    // Panel: black with an LED-orange border, departure-board style.
-    canvas.fill_rect(px, py, pw, ph, COLOR_BG);
-    canvas.fill_rect(px, py, pw, 2, COLOR_LED);
-    canvas.fill_rect(px, py + ph - 2, pw, 2, COLOR_LED);
-    canvas.fill_rect(px, py, 2, ph, COLOR_LED);
-    canvas.fill_rect(px + pw - 2, py, 2, ph, COLOR_LED);
+    // Panel: palette background with an accent border.
+    canvas.fill_rect(px, py, pw, ph, palette.bg);
+    canvas.fill_rect(px, py, pw, 2, palette.accent);
+    canvas.fill_rect(px, py + ph - 2, pw, 2, palette.accent);
+    canvas.fill_rect(px, py, 2, ph, palette.accent);
+    canvas.fill_rect(px + pw - 2, py, 2, ph, palette.accent);
 
     let inner_x = px + LAUNCHER_PADDING;
     let inner_width = pw - LAUNCHER_PADDING * 2;
@@ -681,7 +792,7 @@ pub fn draw_launcher(
         py + 32,
         22.0,
         "発車標 DEPARTURES",
-        COLOR_LED,
+        palette.accent,
         inner_width,
     );
     let clock_width = text_width(font, clock, 20.0);
@@ -691,7 +802,7 @@ pub fn draw_launcher(
         py + 32,
         20.0,
         clock,
-        COLOR_LED,
+        palette.accent,
         clock_width,
     );
     canvas.fill_rect(
@@ -699,7 +810,7 @@ pub fn draw_launcher(
         py + LAUNCHER_HEADER_HEIGHT - 6,
         inner_width,
         1,
-        COLOR_DIM,
+        palette.dim,
     );
 
     // Search box: "> query" with a block cursor.
@@ -712,7 +823,7 @@ pub fn draw_launcher(
         search_baseline,
         22.0,
         prompt,
-        COLOR_LED,
+        palette.accent,
         inner_width,
     );
     let query_width = canvas.draw_text_any(
@@ -721,7 +832,7 @@ pub fn draw_launcher(
         search_baseline,
         22.0,
         &state.query,
-        COLOR_LED,
+        palette.accent,
         inner_width.saturating_sub(prompt_width + 14),
     );
     canvas.fill_rect(
@@ -729,14 +840,14 @@ pub fn draw_launcher(
         search_baseline - 18,
         10,
         22,
-        COLOR_LED,
+        palette.accent,
     );
     canvas.fill_rect(
         inner_x,
         search_y + LAUNCHER_SEARCH_HEIGHT - 6,
         inner_width,
         1,
-        COLOR_DIM,
+        palette.dim,
     );
 
     // Application rows.
@@ -748,7 +859,7 @@ pub fn draw_launcher(
             layout.rows_y + 26,
             18.0,
             "該当なし NO MATCH",
-            COLOR_DIM,
+            palette.dim,
             inner_width,
         );
     }
@@ -756,10 +867,18 @@ pub fn draw_launcher(
         let row_y = layout.rows_y + row as u32 * LAUNCHER_ROW_HEIGHT;
         let selected = *position == state.selected;
         if selected {
-            canvas.fill_rect(px + 2, row_y, pw - 4, LAUNCHER_ROW_HEIGHT, COLOR_LED);
+            canvas.fill_rect(px + 2, row_y, pw - 4, LAUNCHER_ROW_HEIGHT, palette.accent);
         }
-        let name_color = if selected { COLOR_DARK } else { COLOR_LED };
-        let comment_color = if selected { COLOR_DARK } else { COLOR_DIM };
+        let name_color = if selected {
+            palette.on_accent
+        } else {
+            palette.accent
+        };
+        let comment_color = if selected {
+            palette.on_accent
+        } else {
+            palette.dim
+        };
         let baseline = row_y + 25;
         // Comment on the right, truncated; name gets the rest.
         let comment_max = inner_width / 2;
@@ -798,7 +917,7 @@ pub fn draw_launcher(
         py + ph - 10,
         14.0,
         "Enter: 発車    Esc: 閉じる    ↑↓: 選択",
-        COLOR_DIM,
+        palette.dim,
         inner_width,
     );
 
@@ -869,15 +988,16 @@ impl OverviewLayout {
 }
 
 /// Render the overview overlay into an ARGB8888 pixel buffer.
-/// The area outside the panel is translucent black.
+/// The area outside the panel is the palette's translucent overlay.
 pub fn draw_overview(
     width: u32,
     height: u32,
     state: &OverviewState,
     font: Option<&fontdue::Font>,
     clock: &str,
+    palette: &Palette,
 ) -> Vec<u32> {
-    let mut canvas = Canvas::with_background(width, height, 0x9900_0000);
+    let mut canvas = Canvas::with_background(width, height, palette.overlay);
     if width == 0 || height == 0 {
         return canvas.pixels;
     }
@@ -889,12 +1009,12 @@ pub fn draw_overview(
         layout.panel_height,
     );
 
-    // Panel: black with an LED-orange border, departure-board style.
-    canvas.fill_rect(px, py, pw, ph, COLOR_BG);
-    canvas.fill_rect(px, py, pw, 2, COLOR_LED);
-    canvas.fill_rect(px, py + ph - 2, pw, 2, COLOR_LED);
-    canvas.fill_rect(px, py, 2, ph, COLOR_LED);
-    canvas.fill_rect(px + pw - 2, py, 2, ph, COLOR_LED);
+    // Panel: palette background with an accent border.
+    canvas.fill_rect(px, py, pw, ph, palette.bg);
+    canvas.fill_rect(px, py, pw, 2, palette.accent);
+    canvas.fill_rect(px, py + ph - 2, pw, 2, palette.accent);
+    canvas.fill_rect(px, py, 2, ph, palette.accent);
+    canvas.fill_rect(px + pw - 2, py, 2, ph, palette.accent);
 
     let inner_x = px + OVERVIEW_PADDING;
     let inner_width = pw - OVERVIEW_PADDING * 2;
@@ -906,7 +1026,7 @@ pub fn draw_overview(
         py + 32,
         22.0,
         "編成表 OVERVIEW",
-        COLOR_LED,
+        palette.accent,
         inner_width,
     );
     let clock_width = text_width(font, clock, 20.0);
@@ -916,7 +1036,7 @@ pub fn draw_overview(
         py + 32,
         20.0,
         clock,
-        COLOR_LED,
+        palette.accent,
         clock_width,
     );
     canvas.fill_rect(
@@ -924,7 +1044,7 @@ pub fn draw_overview(
         py + OVERVIEW_HEADER_HEIGHT - 6,
         inner_width,
         1,
-        COLOR_DIM,
+        palette.dim,
     );
 
     // Rows: 番線 headers, windows （号車）, empty-番線 rows.
@@ -934,10 +1054,18 @@ pub fn draw_overview(
         let baseline = row_y + 24;
         let selected = *index == state.selected && row.is_selectable();
         if selected {
-            canvas.fill_rect(px + 2, row_y, pw - 4, OVERVIEW_ROW_HEIGHT, COLOR_LED);
+            canvas.fill_rect(px + 2, row_y, pw - 4, OVERVIEW_ROW_HEIGHT, palette.accent);
         }
-        let main_color = if selected { COLOR_DARK } else { COLOR_LED };
-        let sub_color = if selected { COLOR_DARK } else { COLOR_DIM };
+        let main_color = if selected {
+            palette.on_accent
+        } else {
+            palette.accent
+        };
+        let sub_color = if selected {
+            palette.on_accent
+        } else {
+            palette.dim
+        };
         match row {
             OverviewRow::Header {
                 workspace,
@@ -946,7 +1074,13 @@ pub fn draw_overview(
                 window_count,
             } => {
                 if !selected {
-                    canvas.fill_rect(px + 2, row_y, pw - 4, OVERVIEW_ROW_HEIGHT, COLOR_DARK);
+                    canvas.fill_rect(
+                        px + 2,
+                        row_y,
+                        pw - 4,
+                        OVERVIEW_ROW_HEIGHT,
+                        palette.on_accent,
+                    );
                 }
                 let label = format!(
                     "{}番線  {}  {}両",
@@ -954,7 +1088,11 @@ pub fn draw_overview(
                     layout_label(*mode),
                     window_count
                 );
-                let color = if *current { COLOR_LED } else { COLOR_DIM };
+                let color = if *current {
+                    palette.accent
+                } else {
+                    palette.dim
+                };
                 let label_width =
                     canvas.draw_text_any(font, inner_x, baseline, 18.0, &label, color, inner_width);
                 if *current {
@@ -964,7 +1102,7 @@ pub fn draw_overview(
                         baseline,
                         16.0,
                         "▶ 現在",
-                        COLOR_LED,
+                        palette.accent,
                         inner_width.saturating_sub(label_width + 16),
                     );
                 }
@@ -1043,7 +1181,7 @@ pub fn draw_overview(
         py + ph - 10,
         14.0,
         "Enter: 転線・フォーカス    Esc: 閉じる    ↑↓/Tab: 選択    ←→: 番線",
-        COLOR_DIM,
+        palette.dim,
         inner_width,
     );
 
@@ -1065,13 +1203,6 @@ const NOTIF_QUEUED_HEIGHT: u32 = 22;
 /// Summary / body lines shown at most (the rest is ellipsized).
 const NOTIF_SUMMARY_MAX_LINES: usize = 2;
 const NOTIF_BODY_MAX_LINES: usize = 4;
-
-/// Alert red for critical notifications; light orange for body text
-/// (the departure-board palette, extended only where urgency needs
-/// to read at a glance).
-pub const COLOR_ALERT: u32 = 0xFFFF_4040;
-pub const COLOR_TEXT: u32 = 0xFFFF_C98A;
-const COLOR_CRITICAL_BG: u32 = 0xFF1A_0505;
 
 /// Wrap `text` to `max_width` (character-wise, so Japanese without
 /// spaces wraps too), honouring explicit newlines and capping at
@@ -1210,16 +1341,28 @@ impl NotificationLayout {
 }
 
 /// (border, header, summary, body, background) per urgency.
-fn notification_colors(urgency: Urgency) -> (u32, u32, u32, u32, u32) {
+fn notification_colors(urgency: Urgency, palette: &Palette) -> (u32, u32, u32, u32, u32) {
     match urgency {
-        Urgency::Low => (COLOR_DIM, COLOR_DIM, 0xFFCC_7000, COLOR_DIM, COLOR_BG),
-        Urgency::Normal => (COLOR_LED, COLOR_DIM, COLOR_LED, COLOR_TEXT, COLOR_BG),
+        Urgency::Low => (
+            palette.dim,
+            palette.dim,
+            palette.summary_low,
+            palette.dim,
+            palette.bg,
+        ),
+        Urgency::Normal => (
+            palette.accent,
+            palette.dim,
+            palette.accent,
+            palette.text,
+            palette.bg,
+        ),
         Urgency::Critical => (
-            COLOR_ALERT,
-            COLOR_ALERT,
-            0xFFFF_FFFF,
-            COLOR_TEXT,
-            COLOR_CRITICAL_BG,
+            palette.alert,
+            palette.alert,
+            palette.alert_text,
+            palette.text,
+            palette.critical_bg,
         ),
     }
 }
@@ -1234,6 +1377,7 @@ pub fn draw_notifications(
     queued: usize,
     font: Option<&fontdue::Font>,
     now: Instant,
+    palette: &Palette,
 ) -> Vec<u32> {
     let mut canvas = Canvas::with_background(width, height, 0x0000_0000);
     if width == 0 || height == 0 {
@@ -1244,7 +1388,7 @@ pub fn draw_notifications(
 
     for (notification, &(card_y, card_height)) in notifications.iter().zip(&layout.cards) {
         let (border, header_color, summary_color, body_color, background) =
-            notification_colors(notification.urgency);
+            notification_colors(notification.urgency, palette);
         // Card: dark panel, urgency-coloured border (2px; critical
         // gets a thicker 3px frame).
         canvas.fill_rect(0, card_y, width, card_height, background);
@@ -1287,7 +1431,7 @@ pub fn draw_notifications(
                     header_baseline,
                     13.0,
                     &notification.app_name,
-                    COLOR_DIM,
+                    palette.dim,
                     app_max,
                 );
             }
@@ -1322,28 +1466,28 @@ pub fn draw_notifications(
         // Remaining-time bar along the bottom edge (full and dim
         // for persistent cards).
         let bar_y = card_y + card_height - frame - 3;
-        canvas.fill_rect(inner_x, bar_y, inner_width, 3, COLOR_DARK);
+        canvas.fill_rect(inner_x, bar_y, inner_width, 3, palette.on_accent);
         match notification.remaining_fraction(now) {
             Some(fraction) => {
                 let filled = (inner_width as f32 * fraction) as u32;
                 canvas.fill_rect(inner_x, bar_y, filled, 3, border);
             }
-            None => canvas.fill_rect(inner_x, bar_y, inner_width, 3, COLOR_DIM),
+            None => canvas.fill_rect(inner_x, bar_y, inner_width, 3, palette.dim),
         }
     }
 
     // Queued strip: ほか N件 待機中.
     if queued > 0 && !notifications.is_empty() {
         let strip_y = layout.total_height - NOTIF_QUEUED_HEIGHT;
-        canvas.fill_rect(0, strip_y, width, NOTIF_QUEUED_HEIGHT, COLOR_BG);
-        canvas.fill_rect(0, strip_y, width, 1, COLOR_DIM);
+        canvas.fill_rect(0, strip_y, width, NOTIF_QUEUED_HEIGHT, palette.bg);
+        canvas.fill_rect(0, strip_y, width, 1, palette.dim);
         canvas.draw_text_any(
             font,
             NOTIF_PADDING,
             strip_y + 16,
             13.0,
             &format!("ほか {queued}件 待機中"),
-            COLOR_DIM,
+            palette.dim,
             inner_width,
         );
     }
@@ -2446,6 +2590,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load();
     let bar_height = config.bar_height;
     let position = config.bar_position;
+    // 塗装テーマ: built once from the config and passed to every
+    // draw call below (no global colour state).
+    let palette = config.theme.palette();
 
     let connection = Connection::connect_to_env()
         .map_err(|e| format!("gauge-shell: cannot connect to compositor: {e}"))?;
@@ -2543,8 +2690,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut last_poll = Instant::now() - Duration::from_secs(1);
 
     eprintln!(
-        "gauge-shell: 発車標バー (height={bar_height}, position={})",
-        position.name()
+        "gauge-shell: 発車標バー (height={bar_height}, position={}, theme={})",
+        position.name(),
+        config.theme.name()
     );
 
     loop {
@@ -2733,6 +2881,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 &current_state,
                 &current_clock,
                 &current_indicators,
+                &palette,
             );
             bar.present(WindowKind::Bar, &shm, &qh, &pixels);
         }
@@ -2747,6 +2896,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launcher_state,
                 shell.font.as_ref(),
                 &current_clock,
+                &palette,
             );
             window.present(WindowKind::Launcher, &shm, &qh, &pixels);
         }
@@ -2761,6 +2911,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 overview_state,
                 shell.font.as_ref(),
                 &current_clock,
+                &palette,
             );
             window.present(WindowKind::Overview, &shm, &qh, &pixels);
         }
@@ -2776,6 +2927,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 shell.notification_queued,
                 shell.font.as_ref(),
                 Instant::now(),
+                &palette,
             );
             window.present(WindowKind::Notifications, &shm, &qh, &pixels);
         }
@@ -2822,6 +2974,12 @@ mod tests {
     use super::*;
     use crate::state_file::WorkspaceState;
 
+    /// The default theme's palette; existing drawing tests pin
+    /// their expectations to it (led = the pre-theme colours).
+    fn led() -> Palette {
+        Theme::Led.palette()
+    }
+
     fn state(current: usize, occupied: &[bool], layout: LayoutMode) -> ShellState {
         ShellState {
             current,
@@ -2861,35 +3019,36 @@ mod tests {
     #[test]
     fn draw_highlights_current_and_marks_occupied() {
         let state = state(1, &[true, false, false], LayoutMode::Tiling);
-        let pixels = draw_bar(640, 32, &state, "12:34");
+        let pixels = draw_bar(640, 32, &state, "12:34", &led());
         let at = |x: u32, y: u32| pixels[(y * 640 + x) as usize];
         // Background is black.
-        assert_eq!(at(0, 0), COLOR_BG);
+        assert_eq!(at(0, 0), led().bg);
         // Current cell (index 1) highlight block is LED orange at its
         // top-left corner area.
         let scale = glyph_scale(32);
         let x1 = cell_x(1, scale, 3);
-        assert_eq!(at(x1 + 1, 3), COLOR_LED);
+        assert_eq!(at(x1 + 1, 3), led().accent);
         // Occupied dot under workspace 1 (index 0): scan the dot row
         // for an LED pixel.
         let text_y = 32u32.saturating_sub(7 * scale + 4 * scale) / 2;
         let dot_y = text_y + 8 * scale;
         let row_has_led = (0..cell_width(scale, false))
-            .any(|dx| at(cell_x(0, scale, 3) + dx, dot_y) == COLOR_LED);
+            .any(|dx| at(cell_x(0, scale, 3) + dx, dot_y) == led().accent);
         assert!(row_has_led, "occupied dot missing");
         // Unoccupied workspace 3 has no dot.
         let row_has_led = (0..cell_width(scale, false))
-            .any(|dx| at(cell_x(2, scale, 3) + dx, dot_y) == COLOR_LED);
+            .any(|dx| at(cell_x(2, scale, 3) + dx, dot_y) == led().accent);
         assert!(!row_has_led, "unexpected occupied dot");
         // Clock area has LED pixels.
         let layout = bar_layout(640, 32, 3);
-        let clock_has_led = (0..32).any(|y| (layout.clock_x..640).any(|x| at(x, y) == COLOR_LED));
+        let clock_has_led =
+            (0..32).any(|y| (layout.clock_x..640).any(|x| at(x, y) == led().accent));
         assert!(clock_has_led);
     }
 
     #[test]
     fn mode_symbols_differ() {
-        let draw = |mode| draw_bar(640, 32, &state(0, &[false], mode), "00:00");
+        let draw = |mode| draw_bar(640, 32, &state(0, &[false], mode), "00:00", &led());
         let floating = draw(LayoutMode::Floating);
         let tiling = draw(LayoutMode::Tiling);
         let fullscreen = draw(LayoutMode::Fullscreen);
@@ -2900,8 +3059,8 @@ mod tests {
         let scale = layout.scale;
         let text_y = 32u32.saturating_sub(7 * scale + 4 * scale) / 2;
         let center = (text_y + 3 * scale) * 640 + layout.mode_x + 3 * scale;
-        assert_eq!(fullscreen[center as usize], COLOR_LED);
-        assert_eq!(floating[center as usize], COLOR_BG);
+        assert_eq!(fullscreen[center as usize], led().accent);
+        assert_eq!(floating[center as usize], led().bg);
     }
 
     #[test]
@@ -2947,15 +3106,15 @@ mod tests {
         let mut state = LauncherState::new(entries);
         state.push_char('f');
         // Bitmap fallback path (no system font).
-        let pixels = draw_launcher(1280, 720, &state, None, "12:34");
+        let pixels = draw_launcher(1280, 720, &state, None, "12:34", &led());
         let at = |x: u32, y: u32| pixels[(y * 1280 + x) as usize];
         // Outside the panel: translucent dim.
-        assert_eq!(at(0, 0), 0x9900_0000);
+        assert_eq!(at(0, 0), led().overlay);
         let layout = launcher_layout(1280, 720);
         // Panel border is LED orange; interior is black.
-        assert_eq!(at(layout.panel_x, layout.panel_y), COLOR_LED);
+        assert_eq!(at(layout.panel_x, layout.panel_y), led().accent);
         // Selected row (foot, only match) is highlighted.
-        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), COLOR_LED);
+        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), led().accent);
         // Optional visual check: GAUGE_RENDER_DUMP=/tmp/launcher.ppm
         // cargo test launcher_draws -- --nocapture
         if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP") {
@@ -2986,7 +3145,7 @@ mod tests {
             dump_state.push_char('t');
             dump_state.push_char('e');
             dump_state.move_selection(1);
-            let pixels = draw_launcher(1280, 720, &dump_state, font.as_ref(), "18:42");
+            let pixels = draw_launcher(1280, 720, &dump_state, font.as_ref(), "18:42", &led());
             let mut ppm = b"P6\n1280 720\n255\n".to_vec();
             for pixel in &pixels {
                 // Composite over black for viewing.
@@ -3000,7 +3159,7 @@ mod tests {
         // Empty result still draws without panicking.
         state.push_char('z');
         state.push_char('z');
-        let pixels = draw_launcher(1280, 720, &state, None, "12:34");
+        let pixels = draw_launcher(1280, 720, &state, None, "12:34", &led());
         assert_eq!(pixels.len(), 1280 * 720);
     }
 
@@ -3072,20 +3231,20 @@ mod tests {
         assert!(small.panel_y + small.panel_height <= 480);
 
         // Bitmap fallback path (no system font).
-        let pixels = draw_overview(1280, 720, &overview, None, "12:34");
+        let pixels = draw_overview(1280, 720, &overview, None, "12:34", &led());
         let at = |x: u32, y: u32| pixels[(y * 1280 + x) as usize];
-        assert_eq!(at(0, 0), 0x9900_0000);
-        assert_eq!(at(layout.panel_x, layout.panel_y), COLOR_LED);
+        assert_eq!(at(0, 0), led().overlay);
+        assert_eq!(at(layout.panel_x, layout.panel_y), led().accent);
         // Selected row (index 3, xterm) is highlighted.
         let selected_y = layout.rows_y + 3 * OVERVIEW_ROW_HEIGHT;
-        assert_eq!(at(layout.panel_x + 4, selected_y + 4), COLOR_LED);
+        assert_eq!(at(layout.panel_x + 4, selected_y + 4), led().accent);
         // Header row (index 0) has the dark strip.
-        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), COLOR_DARK);
+        assert_eq!(at(layout.panel_x + 4, layout.rows_y + 4), led().on_accent);
         // Optional visual check: GAUGE_RENDER_DUMP_OVERVIEW=/tmp/overview.ppm
         // cargo test overview_layout_and_draw -- --nocapture
         if let Ok(path) = std::env::var("GAUGE_RENDER_DUMP_OVERVIEW") {
             let font = load_font();
-            let pixels = draw_overview(1280, 720, &overview, font.as_ref(), "18:42");
+            let pixels = draw_overview(1280, 720, &overview, font.as_ref(), "18:42", &led());
             let mut ppm = b"P6\n1280 720\n255\n".to_vec();
             for pixel in &pixels {
                 let a = (pixel >> 24) & 0xFF;
@@ -3174,16 +3333,17 @@ mod tests {
             2,
             None,
             now,
+            &led(),
         );
         let at = |x: u32, y: u32| pixels[(y * NOTIFICATION_WIDTH + x) as usize];
         // Borders carry the urgency colour.
-        assert_eq!(at(0, 0), COLOR_LED);
-        assert_eq!(at(0, layout.cards[1].0), COLOR_ALERT);
-        assert_eq!(at(0, layout.cards[2].0), COLOR_DIM);
+        assert_eq!(at(0, 0), led().accent);
+        assert_eq!(at(0, layout.cards[1].0), led().alert);
+        assert_eq!(at(0, layout.cards[2].0), led().dim);
         // The gap between cards is transparent (clicks pass through).
         assert_eq!(at(100, layout.cards[0].1 + 2), 0x0000_0000);
         // Queued strip is drawn.
-        assert_eq!(at(0, layout.total_height - NOTIF_QUEUED_HEIGHT), COLOR_DIM);
+        assert_eq!(at(0, layout.total_height - NOTIF_QUEUED_HEIGHT), led().dim);
 
         // Optional visual check:
         // GAUGE_RENDER_DUMP_NOTIFICATIONS=/tmp/notifications.ppm
@@ -3201,7 +3361,7 @@ mod tests {
                 }
             }
             let bar_state = state(0, &[true, false, true], LayoutMode::Floating);
-            let bar = draw_bar(scene_w, 32, &bar_state, "18:52");
+            let bar = draw_bar(scene_w, 32, &bar_state, "18:52", &led());
             scene[..(scene_w * 32) as usize].copy_from_slice(&bar);
             let stack_layout =
                 notification_layout(&notifications, 2, font.as_ref(), NOTIFICATION_WIDTH);
@@ -3212,6 +3372,7 @@ mod tests {
                 2,
                 font.as_ref(),
                 now,
+                &led(),
             );
             let (origin_x, origin_y) = (scene_w - 12 - NOTIFICATION_WIDTH, 32 + 10);
             for y in 0..stack_layout.total_height {
@@ -3258,15 +3419,15 @@ mod tests {
                 ip: Some("192.168.122.26".into()),
             }),
         };
-        let with = draw_bar_with_indicators(1280, 32, &state, "12:34", &indicators);
-        let without = draw_bar(1280, 32, &state, "12:34");
+        let with = draw_bar_with_indicators(1280, 32, &state, "12:34", &indicators, &led());
+        let without = draw_bar(1280, 32, &state, "12:34", &led());
         assert_ne!(with, without);
         let layout = bar_layout(1280, 32, 3);
         let at = |pixels: &[u32], x: u32, y: u32| pixels[(y * 1280 + x) as usize];
         // Indicator area (left of the clock) has LED pixels only
         // in the indicator version; clock area is unchanged.
         let indicator_led = (0..32)
-            .any(|y| (layout.mode_x + 40..layout.clock_x).any(|x| at(&with, x, y) == COLOR_LED));
+            .any(|y| (layout.mode_x + 40..layout.clock_x).any(|x| at(&with, x, y) == led().accent));
         assert!(indicator_led);
         for y in 0..32 {
             for x in layout.clock_x..1280 {
@@ -3275,7 +3436,7 @@ mod tests {
         }
         // Narrow bar: indicators shrink/drop, never panic or
         // paint over the 番線 cells (first cell highlight intact).
-        let narrow = draw_bar_with_indicators(320, 32, &state, "12:34", &indicators);
+        let narrow = draw_bar_with_indicators(320, 32, &state, "12:34", &indicators, &led());
         assert_eq!(narrow.len(), 320 * 32);
         // Optional visual check:
         // GAUGE_RENDER_DUMP_INDICATORS=/tmp/indicators.ppm cargo test
@@ -3298,7 +3459,7 @@ mod tests {
                     ip: None,
                 }),
             };
-            let dim_bar = draw_bar_with_indicators(1280, 32, &state, "12:34", &dim);
+            let dim_bar = draw_bar_with_indicators(1280, 32, &state, "12:34", &dim, &led());
             scene[(scene_w * 40) as usize..(scene_w * 72) as usize].copy_from_slice(&dim_bar);
             let mut ppm = format!("P6\n{scene_w} {scene_h}\n255\n").into_bytes();
             for pixel in &scene {
@@ -3308,6 +3469,85 @@ mod tests {
             }
             std::fs::write(&path, ppm).unwrap();
         }
+    }
+
+    #[test]
+    fn theme_palettes_distinct_and_led_matches_legacy_colours() {
+        // led must reproduce the pre-theme hard-coded colours
+        // exactly, so the default look does not change.
+        assert_eq!(
+            led(),
+            Palette {
+                bg: 0xFF00_0000,
+                accent: 0xFFFF_8000,
+                dim: 0xFF7A_3D00,
+                on_accent: 0xFF1A_0D00,
+                text: 0xFFFF_C98A,
+                alert: 0xFFFF_4040,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFF1A_0505,
+                overlay: 0x9900_0000,
+                summary_low: 0xFFCC_7000,
+            }
+        );
+        // Every theme has its own background and accent (no two
+        // liveries accidentally share the colours that carry the
+        // look), and everything but the overlay is opaque.
+        let themes = [
+            Theme::Led,
+            Theme::Tokkyu,
+            Theme::Kamotsu,
+            Theme::Sl,
+            Theme::Shinkansen,
+        ];
+        for (i, theme) in themes.iter().enumerate() {
+            let palette = theme.palette();
+            for other in &themes[i + 1..] {
+                let other = other.palette();
+                assert_ne!(palette.bg, other.bg, "{theme:?} vs {other:?} bg");
+                assert_ne!(
+                    palette.accent, other.accent,
+                    "{theme:?} vs {other:?} accent"
+                );
+            }
+            for colour in [
+                palette.bg,
+                palette.accent,
+                palette.dim,
+                palette.on_accent,
+                palette.text,
+                palette.alert,
+                palette.alert_text,
+                palette.critical_bg,
+                palette.summary_low,
+            ] {
+                assert_eq!(colour >> 24, 0xFF, "{theme:?} {colour:#010x}");
+            }
+            assert_eq!(palette.overlay >> 24, 0x99, "{theme:?} overlay");
+        }
+    }
+
+    #[test]
+    fn draw_bar_uses_theme_palette() {
+        // A non-default theme recolours the bar: background and
+        // the current-番線 highlight take the palette colours.
+        let palette = Theme::Tokkyu.palette();
+        let state = state(1, &[true, false, false], LayoutMode::Tiling);
+        let pixels = draw_bar(640, 32, &state, "12:34", &palette);
+        let at = |x: u32, y: u32| pixels[(y * 640 + x) as usize];
+        assert_eq!(at(0, 0), palette.bg);
+        assert_eq!(at(0, 0), 0xFFF3_E5C3);
+        let scale = glyph_scale(32);
+        let x1 = cell_x(1, scale, 3);
+        assert_eq!(at(x1 + 1, 3), palette.accent);
+        assert_eq!(at(x1 + 1, 3), 0xFFC7_3E2C);
+        // No led colours leak into a tokkyu bar.
+        assert!(!pixels.contains(&led().bg));
+        assert!(!pixels.contains(&led().accent));
+        // The same state in led is the old black/orange bar.
+        let led_pixels = draw_bar(640, 32, &state, "12:34", &led());
+        assert_ne!(pixels, led_pixels);
+        assert_eq!(led_pixels[0], led().bg);
     }
 
     #[test]

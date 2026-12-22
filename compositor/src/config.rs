@@ -46,6 +46,7 @@
 //! bar_indicators = true      # 発車標バーに音量・輝度・ネットワーク表示
 //! media_keys = true          # 音量・輝度キー（XF86Audio*/XF86MonBrightness*）
 //! portal = true              # 画面共有（xdg-desktop-portal）連携
+//! theme = "led"              # 塗装テーマ（下記 Theme 参照）
 //! ```
 //!
 //! A later phase will replace this with a real TOML parser, keybind
@@ -166,6 +167,52 @@ impl BarPosition {
     }
 }
 
+/// 塗装テーマ: colour scheme of the built-in shell （発車標バー /
+/// ランチャー / 編成表 / 車内放送）. The actual colours live in
+/// `crate::shell::Palette` (`Theme::palette`); this enum is only
+/// the config-facing name. `Led` is the original departure-board
+/// look and the default, so existing configs see no change.
+/// An external `shell_command` replaces the built-in shell and is
+/// unaffected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Theme {
+    /// 発車標LED: black + LED orange (the original look).
+    #[default]
+    Led,
+    /// 国鉄特急色: cream + vermilion.
+    Tokkyu,
+    /// 貨物更新色: light grey + blue.
+    Kamotsu,
+    /// 蒸気機関車: near-black + brass gold.
+    Sl,
+    /// 新幹線: white + blue.
+    Shinkansen,
+}
+
+impl Theme {
+    fn from_str(s: &str) -> Option<Self> {
+        match s {
+            "led" => Some(Self::Led),
+            "tokkyu" => Some(Self::Tokkyu),
+            "kamotsu" => Some(Self::Kamotsu),
+            "sl" => Some(Self::Sl),
+            "shinkansen" => Some(Self::Shinkansen),
+            _ => None,
+        }
+    }
+
+    /// Config / log name of the theme.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Led => "led",
+            Self::Tokkyu => "tokkyu",
+            Self::Kamotsu => "kamotsu",
+            Self::Sl => "sl",
+            Self::Shinkansen => "shinkansen",
+        }
+    }
+}
+
 /// Default bar height in logical pixels.
 pub const DEFAULT_BAR_HEIGHT: u32 = 32;
 
@@ -264,6 +311,10 @@ pub struct Config {
     /// false, neither happens; grim-style shm screencopy and
     /// client dmabuf buffers still work. See `crate::portal`.
     pub portal: bool,
+    /// 塗装テーマ (colour scheme) of the built-in shell. See
+    /// [`Theme`]; only the built-in shell is affected — an
+    /// external `shell_command` replaces it entirely.
+    pub theme: Theme,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -326,6 +377,7 @@ impl Default for Config {
             bar_indicators: true,
             media_keys: true,
             portal: true,
+            theme: Theme::default(),
         }
     }
 }
@@ -360,6 +412,7 @@ pub const CONFIG_KEYS: &[&str] = &[
     "bar_indicators",
     "media_keys",
     "portal",
+    "theme",
 ];
 
 /// One problem found while reading the config file: an unknown key,
@@ -553,6 +606,7 @@ impl Config {
             format!("bar_indicators = {}", self.bar_indicators),
             format!("media_keys = {}", self.media_keys),
             format!("portal = {}", self.portal),
+            format!("theme = {}", self.theme.name()),
         ]
     }
 
@@ -731,6 +785,15 @@ impl Config {
                 }
                 "media_keys" => set_bool(&mut self.media_keys, &mut warnings, line_no, key, value),
                 "portal" => set_bool(&mut self.portal, &mut warnings, line_no, key, value),
+                "theme" => match Theme::from_str(value) {
+                    Some(theme) => self.theme = theme,
+                    None => warnings.push(invalid_value(
+                        line_no,
+                        key,
+                        value,
+                        "led / tokkyu / kamotsu / sl / shinkansen",
+                    )),
+                },
                 // CONFIG_KEYS was checked above, so this is unreachable;
                 // keep a warning instead of panicking if the two drift.
                 _ => warnings.push(ConfigWarning::new(
@@ -833,10 +896,12 @@ mod tests {
         assert!(config.notifications);
         assert!(config.lock_key);
         assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
+        assert_eq!(config.theme, Theme::Led);
         assert!(config.autostart);
         assert!(config.bar_indicators);
         assert!(config.media_keys);
         assert!(config.portal);
+        assert_eq!(config.theme, Theme::Led);
     }
 
     #[test]
@@ -1235,6 +1300,44 @@ mod tests {
         assert!(unknown.path.is_none());
         assert_eq!(unknown.exit_code(), 1);
         assert!(unknown.report().contains("場所を特定できません"));
+    }
+
+    #[test]
+    fn parses_theme_key() {
+        let mut config = Config::default();
+        assert_eq!(config.theme, Theme::Led);
+        for (value, theme) in [
+            ("led", Theme::Led),
+            ("tokkyu", Theme::Tokkyu),
+            ("kamotsu", Theme::Kamotsu),
+            ("sl", Theme::Sl),
+            ("shinkansen", Theme::Shinkansen),
+        ] {
+            let warnings = config.parse_with_warnings(&format!("theme = \"{value}\"\n"));
+            assert!(warnings.is_empty(), "{value}: {warnings:?}");
+            assert_eq!(config.theme, theme);
+            assert_eq!(config.theme.name(), value);
+        }
+        // Invalid values warn (naming the valid ones) and must not
+        // clobber the previous theme.
+        let warnings = config.parse_with_warnings("theme = \"yamanote\"\n");
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].line, 1);
+        assert!(warnings[0].message.contains("theme"), "{warnings:?}");
+        assert!(
+            warnings[0]
+                .message
+                .contains("led / tokkyu / kamotsu / sl / shinkansen"),
+            "{warnings:?}"
+        );
+        assert_eq!(config.theme, Theme::Shinkansen);
+        // Summary (and thus --check-config) shows the theme.
+        assert!(
+            config
+                .summary_lines()
+                .iter()
+                .any(|line| line == "theme = shinkansen")
+        );
     }
 
     #[test]

@@ -162,14 +162,15 @@
       reset-failed／再起動を実装し、設定点検とまとめて
       2026-12-21 push（commit `3c6d7df`・Build #16 Successを
       同日確認）。仮説が当たっているかと、実際に写るかは
-      VM 実地確認が残る。確認用に `guest-portal-check.sh`
-      （ローカル・未push）を用意）
+      VM 実地確認が残る。確認用に `guest-portal-check.sh` を
+      用意し、2026-12-22 に greetd とまとめて push
+      （commit `06612c8`・Build #17 Success））
 - [x] 設定ファイル整備（`gauge-comp --check-config` で全24キーの
       実効設定と警告を表示、通常起動時も警告をログへ、
       `session/config.toml.example` 追加。2026-12-21 push、
       commit `3c6d7df`・Build #16 Success。VMでの表示確認は残る）
-- [ ] greetd ログインセッション（ローカル実装済み・未push・
-      VM未確認。ゲスト用 `guest-greetd-setup.sh`（冪等、
+- [ ] greetd ログインセッション（2026-12-22 push、
+      commit `06612c8`・Build #17 Success・VM確認待ち。ゲスト用 `guest-greetd-setup.sh`（冪等、
       `--check` 付き）で greetd（＋あれば tuigreet、無ければ
       同梱 agreety。Ubuntu 24.04 には tuigreet が無い可能性が
       高い）を導入し、`~/gauge-comp` を
@@ -181,12 +182,21 @@
       graphical.target 化まで行う。即時起動はせず次回再起動
       から有効。戻し方は disable＋multi-user.target。
       ゲスト側手順は VM-CHECKLIST.md §18。portal・設定点検の
-      VM確認待ちの間に先行実装したもので、push 承認と
-      VM実地確認が残る）
+      VM確認待ちの間に先行実装したもので、VM実地確認が残る）
 
-### Phase 3: 独自性 — 未着手
+### Phase 3: 独自性 — 進行中 🚧
 
-- [ ] 鉄道らしい操作（編成レイアウトなど）、ジェスチャ、アニメーション、テーマ（塗装）
+- [ ] 塗装テーマ（ローカル実装済み・未push・VM未確認。設定
+      `theme` で内蔵シェルの色を切替: `led`（発車標LED、既定・
+      従来の黒地・LED橙のまま）/ `tokkyu`（国鉄特急色）/
+      `kamotsu`（貨物更新色）/ `sl`（蒸気機関車）/
+      `shinkansen`（新幹線）。発車標バー・ランチャー（発車）・
+      編成表・車内放送に適用し、外部シェルには効かない。
+      `session/config.toml.example` と `--check-config`
+      （全25キー）にも追加。ゲスト側手順は VM-CHECKLIST.md §19。
+      portal・greetd の VM確認待ちに依存しない作業として先行
+      実装したもので、push 承認と VM実地確認が残る）
+- [ ] 鉄道らしい操作（編成レイアウトなど）、ジェスチャ、アニメーション
 
 ### Phase 4: 配布 — 未着手
 

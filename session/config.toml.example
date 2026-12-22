@@ -111,3 +111,15 @@ media_keys = true
 # 画面共有（xdg-desktop-portal）連携を有効にするか。
 # false でも grim 形式のスクリーンキャプチャは使える。
 portal = true
+
+# ---- 塗装テーマ ----
+
+# 内蔵シェル（発車標バー・ランチャー・編成表・車内放送）の色。
+# "led"（発車標LED、既定。黒地・LED橙で従来通り）|
+# "tokkyu"（国鉄特急色。クリーム地・朱色）|
+# "kamotsu"（貨物更新色。薄灰地・青）|
+# "sl"（蒸気機関車。黒地・真鍮色）|
+# "shinkansen"（新幹線。白地・青）
+# 外部シェル（shell_command）には効かない。
+# 変更は gauge-comp の再起動で反映される（実行中は変わらない）。
+theme = "led"
