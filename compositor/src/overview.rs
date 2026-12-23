@@ -289,11 +289,12 @@ fn initial_selection(rows: &[OverviewRow], current_workspace: usize) -> usize {
         .unwrap_or(0)
 }
 
-/// Japanese layout name for headers （普通 / 編成 / 特急）.
+/// Japanese layout name for headers （普通 / 編成 / 連結 / 特急）.
 pub fn layout_label(layout: LayoutMode) -> &'static str {
     match layout {
         LayoutMode::Floating => "普通",
         LayoutMode::Tiling => "編成",
+        LayoutMode::Formation => "連結",
         LayoutMode::Fullscreen => "特急",
     }
 }

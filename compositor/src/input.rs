@@ -33,6 +33,7 @@ impl Compositor {
                     screenshot: self.config.screenshot_key,
                     lock: self.config.lock_key,
                     media: self.config.media_keys,
+                    formation_focus: self.config.formation_focus_key,
                 };
                 // 入庫中はコンポジタのキーバインドをほぼ止める
                 // （VT切替と、クラッシュ復旧用の Super+L だけ）。
@@ -106,6 +107,7 @@ impl Compositor {
                         self.move_focused_to_workspace(index)
                     }
                     KeyAction::CycleLayout => self.cycle_layout(),
+                    KeyAction::FocusNeighbor(direction) => self.focus_neighbor(direction),
                     KeyAction::ToggleLauncher => self.toggle_launcher(),
                     KeyAction::ToggleOverview => self.toggle_overview(),
                     KeyAction::ToggleSettings => self.toggle_settings(),
@@ -295,8 +297,10 @@ enum KeyAction {
     SwitchWorkspace(usize),
     /// 入換: move focused window to workspace (0-based index).
     MoveWindowToWorkspace(usize),
-    /// Cycle current workspace layout （普通→編成→特急）.
+    /// Cycle current workspace layout （普通→編成→連結→特急）.
     CycleLayout,
+    /// Super+Left/Right: focus previous/next 車両 (-1/+1).
+    FocusNeighbor(i32),
     /// Super+D: toggle the launcher （発車） in the shell.
     ToggleLauncher,
     /// Super+O: toggle the overview （編成表） in the shell.
@@ -344,7 +348,8 @@ fn media_action(keysym: Keysym) -> Option<MediaAction> {
 /// - `Super+Shift+Q` — quit the compositor
 /// - `Super+1..9` — 転線 (switch 番線/workspace)
 /// - `Super+Shift+1..9` — 入換 (move focused window to that 番線)
-/// - `Super+T` — cycle layout 普通→編成→特急 (if `layout_cycle_key`)
+/// - `Super+T` — cycle layout 普通→編成→連結→特急 (if `layout_cycle_key`)
+/// - `Super+Left/Right` — focus previous/next 車両 (if `formation_focus_key`)
 /// - `Super+D` — toggle the launcher （発車） (if `launcher_key`)
 /// - `Super+O` — toggle the overview （編成表） (if `overview_key`)
 /// - `Super+,` — toggle the settings overlay （運転台） (if `settings_key`)
@@ -366,6 +371,7 @@ struct KeybindConfig {
     screenshot: bool,
     lock: bool,
     media: bool,
+    formation_focus: bool,
 }
 
 /// Keybinds while locked （入庫中）: VT switching (the escape
@@ -424,6 +430,16 @@ fn process_keybind(
     } else if keybinds.layout_cycle && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::t
     {
         Some(KeyAction::CycleLayout)
+    } else if keybinds.formation_focus
+        && modifiers.logo
+        && !modifiers.shift
+        && (keysym == Keysym::Left || keysym == Keysym::Right)
+    {
+        Some(KeyAction::FocusNeighbor(if keysym == Keysym::Left {
+            -1
+        } else {
+            1
+        }))
     } else if keybinds.launcher && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::d {
         Some(KeyAction::ToggleLauncher)
     } else if keybinds.overview && modifiers.logo && !modifiers.shift && raw_keysym == Keysym::o {
@@ -459,6 +475,7 @@ mod tests {
         screenshot: true,
         lock: true,
         media: true,
+        formation_focus: true,
     };
 
     fn mods(logo: bool, shift: bool) -> ModifiersState {
@@ -508,6 +525,34 @@ mod tests {
                     ..ALL_KEYS
                 }
             ),
+            None
+        );
+    }
+
+    #[test]
+    fn formation_focus_keys_can_be_disabled() {
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::Left, Keysym::Left, ALL_KEYS),
+            Some(KeyAction::FocusNeighbor(-1))
+        );
+        assert_eq!(
+            process_keybind(mods(true, false), Keysym::Right, Keysym::Right, ALL_KEYS),
+            Some(KeyAction::FocusNeighbor(1))
+        );
+        assert_eq!(
+            process_keybind(
+                mods(true, false),
+                Keysym::Right,
+                Keysym::Right,
+                KeybindConfig {
+                    formation_focus: false,
+                    ..ALL_KEYS
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            process_keybind(mods(false, false), Keysym::Right, Keysym::Right, ALL_KEYS),
             None
         );
     }

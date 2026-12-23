@@ -25,7 +25,7 @@
 # terminal = "foot"
 
 # 新しい番線（ワークスペース）の初期レイアウト。
-# "floating"（普通）| "tiling"（編成）| "fullscreen"（特急）
+# "floating"（普通）| "tiling"（編成）| "formation"（連結）| "fullscreen"（特急）
 default_layout = "floating"
 
 # 表示・入力バックエンド。"auto" | "winit" | "udev"
@@ -36,8 +36,22 @@ backend = "auto"
 # 番線（ワークスペース）の数。1..=16 の範囲外はクランプされる。
 workspaces = 9
 
-# Super+T でレイアウト循環切替（普通→編成→特急）を有効にするか。
+# Super+T でレイアウト循環切替（普通→編成→連結→特急）を有効にするか。
 layout_cycle_key = true
+
+# ---- 連結レイアウト（編成レイアウト） ----
+
+# 連結: ウィンドウを車両のように横一列に連結し、画面幅を超えたら
+# 横スクロールで送るレイアウト。1車両の幅（画面幅に対する比）。
+# 0.2..=1.0 の範囲外はクランプされる。既定 0.5（画面に2両）。
+formation_width_ratio = 0.5
+
+# Super+T の循環に連結を含めるか。false なら普通→編成→特急。
+formation_in_cycle = true
+
+# Super+←→ で前後の車両（ウィンドウ）へフォーカスを移すか。
+# 連結ではフォーカスに追従して横スクロールする。
+formation_focus_key = true
 
 # ---- 発車標バー（シェル） ----
 

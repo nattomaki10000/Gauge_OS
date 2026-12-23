@@ -63,7 +63,10 @@ Usage: gauge-comp [--backend auto|winit|udev] [-c <cmd> [args...]]
 
 Keybinds: Super+Return launch terminal, Super+Shift+Q quit,
 Super+1..9 switch workspace (番線), Super+Shift+1..9 move window there,
-Super+T cycle layout floating/tiling/fullscreen (config: layout_cycle_key),
+Super+T cycle layout floating/tiling/formation/fullscreen
+(config: layout_cycle_key, formation_in_cycle),
+Super+Left/Right focus previous/next window, scrolling 連結
+(config: formation_focus_key, formation_width_ratio),
 Super+D toggle launcher (config: launcher_key),
 Super+O toggle overview (config: overview_key),
 Super+, toggle settings / 運転台 (config: settings_key),

@@ -9,6 +9,12 @@
 //! - `Tiling` （編成）: windows split the output area with no gaps
 //!   (see [`tile_rects`]). Drag move/resize requests are ignored while
 //!   tiling; switch back to Floating to move windows freely.
+//! - `Formation` （連結， 編成レイアウト）: windows are coupled in one
+//!   horizontal row like cars of a train, each `formation_width_ratio`
+//!   of the usable width and full height. When the row exceeds the
+//!   output, it scrolls sideways to keep the focused car visible
+//!   (see [`formation_rects`] / [`formation_scroll_for`]). New windows
+//!   join the end of the formation; closing one closes the gap.
 //! - `Fullscreen` （特急）: one window (the focused one when the mode was
 //!   entered) fills the output with the xdg-shell fullscreen state set;
 //!   the other windows on the workspace are unmapped (hidden).
@@ -84,6 +90,58 @@ pub fn tile_rects(count: usize, area: Rectangle<i32, Logical>) -> Vec<Rectangle<
     rects
 }
 
+/// Width of one 連結 car: `ratio` of the usable width, at least 1px
+/// and never wider than the area.
+pub fn formation_car_width(area_width: i32, ratio: f64) -> i32 {
+    let ratio = crate::config::clamp_formation_width_ratio(ratio);
+    ((area_width as f64 * ratio).round() as i32).clamp(1, area_width.max(1))
+}
+
+/// Rectangles for 連結: `count` cars coupled left-to-right, each
+/// `ratio` of the usable width and full height, shifted left by
+/// `scroll` px. Cars may lie partly or fully off-screen; that is
+/// the point of the scrolling row.
+pub fn formation_rects(
+    count: usize,
+    area: Rectangle<i32, Logical>,
+    ratio: f64,
+    scroll: i32,
+) -> Vec<Rectangle<i32, Logical>> {
+    let car = formation_car_width(area.size.w, ratio);
+    (0..count)
+        .map(|i| {
+            Rectangle::new(
+                (area.loc.x + i as i32 * car - scroll, area.loc.y).into(),
+                (car, area.size.h).into(),
+            )
+        })
+        .collect()
+}
+
+/// Scroll offset that keeps car `index` fully visible, moving as
+/// little as possible from `scroll`, clamped so the row never
+/// scrolls past either end (no blank space when it fits).
+pub fn formation_scroll_for(
+    index: usize,
+    count: usize,
+    area_width: i32,
+    ratio: f64,
+    scroll: i32,
+) -> i32 {
+    let car = formation_car_width(area_width, ratio);
+    let total = car * count as i32;
+    let max_scroll = (total - area_width).max(0);
+    let left = index as i32 * car;
+    let right = left + car;
+    let mut next = scroll;
+    if left < next {
+        next = left;
+    } else if right > next + area_width {
+        next = right - area_width;
+    }
+    next.clamp(0, max_scroll)
+}
+
 /// (rows, cols) for `count` windows in an area of `size`.
 fn grid_shape(count: usize, size: Size<i32, Logical>) -> (usize, usize) {
     // Start from a square-ish grid, then bias by aspect ratio.
@@ -136,6 +194,12 @@ pub struct Workspace {
     /// Set when returning to Floating so saved geometry is re-applied
     /// (position *and* size) instead of only mapping hidden windows.
     restore_floating: bool,
+    /// 連結 car width ratio (config `formation_width_ratio`).
+    formation_ratio: f64,
+    /// 連結 horizontal scroll offset in px.
+    formation_scroll: i32,
+    /// Index of the car the scroll follows (focused / newest).
+    formation_focus: usize,
 }
 
 impl Workspace {
@@ -150,6 +214,9 @@ impl Workspace {
             fullscreen_target: None,
             saved_geometry: Vec::new(),
             restore_floating: false,
+            formation_ratio: crate::config::DEFAULT_FORMATION_WIDTH_RATIO,
+            formation_scroll: 0,
+            formation_focus: 0,
         }
     }
 
@@ -232,6 +299,22 @@ impl Workspace {
         self.area
     }
 
+    pub fn set_formation_ratio(&mut self, ratio: f64) {
+        self.formation_ratio = crate::config::clamp_formation_width_ratio(ratio);
+    }
+
+    /// Scroll 連結 so `window`'s car is fully visible and re-arrange.
+    /// No-op in other layouts.
+    pub fn ensure_visible(&mut self, window: &Window) {
+        if self.layout != LayoutMode::Formation {
+            return;
+        }
+        if let Some(index) = self.windows.iter().position(|w| w == window) {
+            self.formation_focus = index;
+            self.apply_layout();
+        }
+    }
+
     fn saved(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.saved_geometry
             .iter()
@@ -278,6 +361,8 @@ impl Workspace {
             self.fullscreen_target = Some(window.clone());
         }
         self.windows.push(window);
+        // 連結: the new car joins the end and scrolls into view.
+        self.formation_focus = self.windows.len() - 1;
         self.apply_layout();
     }
 
@@ -312,6 +397,11 @@ impl Workspace {
             self.fullscreen_target = None;
         }
         self.saved_geometry.retain(|(w, _)| w != &window);
+        // 連結: remaining cars close the gap (apply_layout clamps
+        // the scroll); keep the followed index in range.
+        self.formation_focus = self
+            .formation_focus
+            .min(self.windows.len().saturating_sub(1));
         self.apply_layout();
         Some(window)
     }
@@ -385,6 +475,26 @@ impl Workspace {
             LayoutMode::Floating => self.apply_floating(),
             LayoutMode::Tiling => {
                 let rects = tile_rects(self.windows.len(), area);
+                for (window, rect) in self.windows.iter().zip(rects) {
+                    self.space.map_element(window.clone(), rect.loc, false);
+                    configure(window, Some(rect), false, true);
+                }
+            }
+            LayoutMode::Formation => {
+                self.formation_scroll = formation_scroll_for(
+                    self.formation_focus
+                        .min(self.windows.len().saturating_sub(1)),
+                    self.windows.len(),
+                    area.size.w,
+                    self.formation_ratio,
+                    self.formation_scroll,
+                );
+                let rects = formation_rects(
+                    self.windows.len(),
+                    area,
+                    self.formation_ratio,
+                    self.formation_scroll,
+                );
                 for (window, rect) in self.windows.iter().zip(rects) {
                     self.space.map_element(window.clone(), rect.loc, false);
                     configure(window, Some(rect), false, true);
@@ -573,6 +683,32 @@ mod tests {
                 assert_gapless(&rects, a);
             }
         }
+    }
+
+    #[test]
+    fn formation_couples_cars_in_a_row() {
+        let rects = formation_rects(3, area(1280, 720), 0.5, 0);
+        assert_eq!(rects[0], Rectangle::new((0, 0).into(), (640, 720).into()));
+        assert_eq!(rects[1].loc.x, 640);
+        assert_eq!(rects[2].loc.x, 1280); // off-screen until scrolled
+        let scrolled = formation_rects(3, area(1280, 720), 0.5, 640);
+        assert_eq!(scrolled[2].loc.x, 640);
+        assert_eq!(formation_car_width(1000, 9.0), 1000);
+        assert_eq!(formation_car_width(1000, 0.0), 200);
+    }
+
+    #[test]
+    fn formation_scroll_follows_focus_and_clamps() {
+        // 4 cars of 640 in 1280: max scroll 1280.
+        assert_eq!(formation_scroll_for(0, 4, 1280, 0.5, 1280), 0);
+        assert_eq!(formation_scroll_for(3, 4, 1280, 0.5, 0), 1280);
+        // Already visible: no movement.
+        assert_eq!(formation_scroll_for(1, 4, 1280, 0.5, 0), 0);
+        assert_eq!(formation_scroll_for(2, 4, 1280, 0.5, 640), 640);
+        // Row fits: never scrolls.
+        assert_eq!(formation_scroll_for(1, 2, 1280, 0.5, 500), 0);
+        // Closing cars clamps a stale scroll.
+        assert_eq!(formation_scroll_for(1, 2, 1280, 0.5, 1280), 0);
     }
 
     #[test]

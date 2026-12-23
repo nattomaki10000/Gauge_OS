@@ -460,6 +460,14 @@ fn draw_mode_symbol(
             canvas.fill_rect(x + size - scale, y, scale, size, palette.accent);
             canvas.fill_rect(x + half, y, scale, size, palette.accent);
         }
+        LayoutMode::Formation => {
+            // ▭▭ two coupled cars: outline with a centre coupling bar
+            canvas.fill_rect(x, y, size, scale, palette.accent);
+            canvas.fill_rect(x, y + size - scale, size, scale, palette.accent);
+            canvas.fill_rect(x, y, scale, size, palette.accent);
+            canvas.fill_rect(x + size - scale, y, scale, size, palette.accent);
+            canvas.fill_rect(x + size / 2, y, scale, size, palette.accent);
+        }
         LayoutMode::Fullscreen => {
             // ■ filled square
             canvas.fill_rect(x, y, size, size, palette.accent);

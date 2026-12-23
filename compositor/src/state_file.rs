@@ -172,6 +172,7 @@ impl ShellState {
             let layout = match ws.get("layout")?.as_str()? {
                 "floating" => LayoutMode::Floating,
                 "tiling" => LayoutMode::Tiling,
+                "formation" => LayoutMode::Formation,
                 "fullscreen" => LayoutMode::Fullscreen,
                 _ => return None,
             };

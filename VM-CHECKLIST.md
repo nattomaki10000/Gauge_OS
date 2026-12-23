@@ -1042,7 +1042,7 @@ theme = "tokkyu"
 ## 20. 運転台（設定画面、Phase 3）
 
 `Super+,`（カンマ）で運転台（設定画面）を開閉する。安全に
-編集できる21項目（塗装テーマ、発車標バーの位置/高さ/
+編集できる24項目（塗装テーマ、発車標バーの位置/高さ/
 インジケーター、車内放送、番線数、初期レイアウト、バックエンド、
 各種キー・機能のON/OFF）を一覧表示し、変更はその場で
 `~/.config/gauge/config.toml` へ保存される。コマンド/パス系
@@ -1105,6 +1105,41 @@ cat ~/.config/gauge/config.toml
 - 色が即時反映されない／文字が読めない: どのテーマで
   どの画面かと、画面の写真を記録する
 
+## 21. 連結レイアウト（編成レイアウト、Phase 3）
+
+ウィンドウを車両のように横一列に連結し、画面幅を超えたら
+横スクロールで送るレイアウト。既存の編成（タイル）とは別の
+種別で「連結」と表示される。
+
+前提: 連結入りの新しいアーティファクトをゲストに入れ、
+greetd経由で使う場合は `/usr/local/bin/gauge-comp` も更新する
+（`sudo install -m 755 ~/gauge-comp /usr/local/bin/gauge-comp`）
+してからログインし直す。
+
+- [ ] footを3つ開き、`Super+T` を2回押す（普通→編成→連結）と
+      3両が横一列に並び、画面には2両（各画面幅の半分・全高）が
+      見えて3両目は右に隠れる。バーのレイアウト記号が連結（▭▭）
+- [ ] `Super+→` で次の車両へフォーカスが移り、列が左へスクロール
+      して3両目が見える。`Super+←` で戻る。端では反対側へ回る
+- [ ] 連結のまま新しいfootを開くと編成の末尾（右端）に増結され、
+      自動でスクロールして見える
+- [ ] 真ん中の車両を閉じると残りが詰まり、空白が残らない
+- [ ] 隠れている車両を編成表（Super+O）で選ぶと、転線後に
+      スクロールしてその車両が見える
+- [ ] `Super+T` で特急→普通と循環し、普通では元の位置・サイズに
+      戻る。編成（タイル）も従来通り
+- [ ] 運転台（Super+,）で「連結の1車両の幅」を変えて再起動すると
+      車両幅が変わる（例: 画面幅の75%なら1両と少しが見える）
+- [ ] （任意）設定 `formation_in_cycle = false` で再起動すると
+      Super+T が普通→編成→特急と連結を飛ばす
+
+うまくいかない場合:
+
+- 連結にならない: 古いバイナリの可能性。`~/gauge-comp --help` と
+  `/usr/local/bin/gauge-comp --help` に formation の行があるか確認
+- スクロールしない／車両が欠ける: 何両目で起きたかと画面の写真、
+  起動ログの layout 行を記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -1128,6 +1163,7 @@ cat ~/.config/gauge/config.toml
 | ランチャーにxclockが出ない | `x11-apps` には `.desktop` が無い。`~/.local/share/applications/xclock.desktop` を作る（§10、`guest-font-setup.sh` に含む） |
 | 画面共有が始まらない／映像が出ない | §17。`guest-portal-setup.sh` の診断ブロック、`journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr`、起動ログの `linux-dmabuf global` / `portal session environment` の行を記録する |
 | 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
+| Super+Tで連結にならない／スクロールしない | §21。古いバイナリ（greetd経由は `/usr/local/bin/gauge-comp` も更新）、設定 `formation_in_cycle`、起動ログの layout 行を確認する |
 | Super+,で運転台が開かない | §20。発車標バー（シェル）が出ているか、設定 `settings_key`、起動ログの `settings toggle` の行を確認する（外部シェルでは出ない） |
 | 再起動後にログイン画面が出ない／ログイン後すぐ戻る | §18。`Ctrl+Alt+F2` で別VTへ逃げて `journalctl -b -u greetd` を記録。戻すなら `sudo systemctl disable greetd` ＋ `sudo systemctl set-default multi-user.target` して再起動（SSHからでも可） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |

@@ -59,12 +59,18 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   - 新規ウィンドウは現在の番線に開く
 - **混在レイアウト**: 番線ごとに `LayoutMode` を持ち、初期値は設定
   `default_layout`。`Super+T` で現在の番線を
-  普通（フローティング）→ 編成（タイル）→ 特急（全画面）→ 普通 と循環
-  （設定 `layout_cycle_key = false` で無効化できる）
+  普通（フローティング）→ 編成（タイル）→ 連結 → 特急（全画面）→ 普通 と循環
+  （設定 `layout_cycle_key = false` で無効化、`formation_in_cycle = false`
+  で連結を飛ばせる）
   - 編成（タイル）: ウィンドウを出力全体に隙間なく等分割配置
     （行分割、縦横はウィンドウ数とアスペクトで決定）。
     開閉・入換・モード切替で再配置。タイル中はドラッグ移動・
     リサイズ要求を無視する（普通に戻せば自由に動かせる）
+  - 連結（編成レイアウト）: ウィンドウを車両のように横一列に連結し、
+    各車両は画面幅の `formation_width_ratio`（既定0.5）×全高。
+    画面幅を超えたら横スクロールし、`Super+←→` のフォーカス移動
+    （設定 `formation_focus_key`）・新規追加（末尾に増結）・クリック・
+    編成表選択に追従する。閉じたら詰まる。ドラッグ移動・リサイズは無視
   - 特急（全画面）: フォーカス中ウィンドウ（無ければ最前面）を
     出力全体に表示し xdg-shell の fullscreen 状態を通知。他は隠す。
     クライアントからの fullscreen 要求でもその番線が特急になる
@@ -79,7 +85,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 - **発車標バー**（シェル）: コンポジタ起動時に子プロセスとして自動起動
   （`gauge-comp shell`。落ちてもコンポジタは継続し、再起動はしない）。
   黒地にLED橙で、番線番号1..N（現在を強調、ウィンドウのある番線に
-  ドット）、現在の番線のレイアウト記号（□普通／田編成／■特急）、
+  ドット）、現在の番線のレイアウト記号（□普通／田編成／▭▭連結／■特急）、
   時計（HH:MM）を内蔵ビットマップで描画。フォントファイル不要
   - 状態受け渡しは当面 `$XDG_RUNTIME_DIR/gauge/state.json`
     （コンポジタが転線・入換・モード切替・ウィンドウ開閉時に書き、
@@ -216,7 +222,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12
 - **運転台（設定画面）**: `Super+,`（カンマ）でオーバーレイ
   （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
-  安全に編集できる21項目（塗装テーマ、発車標バーの位置/高さ/
+  安全に編集できる24項目（塗装テーマ、発車標バーの位置/高さ/
   インジケーター、車内放送、番線数、初期レイアウト、バックエンド、
   各種キー・機能のON/OFF）を日本語ラベル＋キー名＋現在値で一覧表示し、
   上下/Tab・Ctrl+N/P・マウスホバーで選択、←→/Enter・値エリアの
@@ -322,7 +328,8 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   （手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §17）
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
-  （`floating` / `tiling` / `fullscreen`）、`backend`
+  （`floating` / `tiling` / `formation` / `fullscreen`）、`backend`、
+  `formation_width_ratio` / `formation_in_cycle` / `formation_focus_key`
   （`auto` / `winit` / `udev`）、`workspaces`（番線数、デフォルト9）、
   `layout_cycle_key`（Super+T の有効/無効、デフォルト有効）、
   `shell`（バーの自動起動、デフォルト有効）、`shell_command`

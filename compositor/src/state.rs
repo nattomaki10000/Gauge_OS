@@ -229,7 +229,11 @@ impl Compositor {
         let config = crate::config::Config::load();
         // 番線: each workspace starts in the configured default layout.
         let workspaces = (0..config.workspaces)
-            .map(|_| Workspace::new(config.default_layout))
+            .map(|_| {
+                let mut ws = Workspace::new(config.default_layout);
+                ws.set_formation_ratio(config.formation_width_ratio);
+                ws
+            })
             .collect();
 
         // Setup a wayland socket that will be used to accept clients
@@ -795,6 +799,8 @@ impl Compositor {
         }
         if let Some(window) = &window {
             self.workspace_mut().last_focused = Some(window.clone());
+            // 連結: scroll the focused car into view.
+            self.workspace_mut().ensure_visible(window);
         }
         if let Some(keyboard) = self.seat.get_keyboard() {
             let serial = SERIAL_COUNTER.next_serial();
@@ -999,10 +1005,37 @@ impl Compositor {
         self.publish_state();
     }
 
+    /// Super+Left/Right: focus the previous/next window in 号車順
+    /// (wrapping). In 連結 the row scrolls to follow.
+    pub fn focus_neighbor(&mut self, direction: i32) {
+        let windows = self.workspace().windows.clone();
+        if windows.is_empty() {
+            return;
+        }
+        let current = self
+            .focused_window()
+            .and_then(|w| windows.iter().position(|c| *c == w));
+        let next = match current {
+            Some(index) => {
+                (index as i32 + direction.signum()).rem_euclid(windows.len() as i32) as usize
+            }
+            None if direction < 0 => windows.len() - 1,
+            None => 0,
+        };
+        self.focus_window(Some(windows[next].clone()));
+        self.refresh_pointer_focus();
+        self.publish_state();
+    }
+
     /// Super+T: cycle the current 番線's layout
-    /// Floating （普通） → Tiling （編成） → Fullscreen （特急） → Floating.
+    /// Floating （普通） → Tiling （編成） → Formation （連結） →
+    /// Fullscreen （特急） → Floating (連結 skipped when
+    /// `formation_in_cycle = false`).
     pub fn cycle_layout(&mut self) {
-        let next = self.workspace().layout.next();
+        let next = self
+            .workspace()
+            .layout
+            .next_in_cycle(self.config.formation_in_cycle);
         if next == LayoutMode::Fullscreen {
             // The focused window becomes the 特急 (fullscreen) window.
             if let Some(window) = self.focused_window() {
@@ -1010,6 +1043,9 @@ impl Compositor {
             }
         }
         self.workspace_mut().set_layout(next);
+        if let Some(window) = self.focused_window() {
+            self.workspace_mut().ensure_visible(&window);
+        }
         // Keep focus on a visible window.
         if self
             .focused_window()

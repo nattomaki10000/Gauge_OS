@@ -21,7 +21,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{BarPosition, Config, LayoutMode, Theme, clamp_bar_height, clamp_workspaces};
+use crate::config::{
+    BarPosition, Config, LayoutMode, Theme, clamp_bar_height, clamp_formation_width_ratio,
+    clamp_workspaces,
+};
 
 /// One editable row in the 運転台.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +50,9 @@ pub enum SettingItem {
     Portal,
     Shell,
     Backend,
+    FormationWidthRatio,
+    FormationInCycle,
+    FormationFocusKey,
 }
 
 /// Every row, in display order: appearance first, then the
@@ -73,6 +79,9 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     SettingItem::Portal,
     SettingItem::Shell,
     SettingItem::Backend,
+    SettingItem::FormationWidthRatio,
+    SettingItem::FormationInCycle,
+    SettingItem::FormationFocusKey,
 ];
 
 impl SettingItem {
@@ -100,6 +109,9 @@ impl SettingItem {
             Self::Portal => "portal",
             Self::Shell => "shell",
             Self::Backend => "backend",
+            Self::FormationWidthRatio => "formation_width_ratio",
+            Self::FormationInCycle => "formation_in_cycle",
+            Self::FormationFocusKey => "formation_focus_key",
         }
     }
 
@@ -127,6 +139,9 @@ impl SettingItem {
             Self::Portal => "画面共有（portal）連携",
             Self::Shell => "発車標バー自動起動",
             Self::Backend => "バックエンド",
+            Self::FormationWidthRatio => "連結の1車両の幅",
+            Self::FormationInCycle => "Super+T 循環に連結を含める",
+            Self::FormationFocusKey => "Super+←→ 車両フォーカス移動",
         }
     }
 
@@ -149,9 +164,16 @@ impl SettingItem {
             Self::DefaultLayout => match config.default_layout {
                 LayoutMode::Floating => "普通 (floating)".to_string(),
                 LayoutMode::Tiling => "編成 (tiling)".to_string(),
+                LayoutMode::Formation => "連結 (formation)".to_string(),
                 LayoutMode::Fullscreen => "特急 (fullscreen)".to_string(),
             },
             Self::Backend => config.backend.name().to_string(),
+            Self::FormationWidthRatio => {
+                format!(
+                    "画面幅の{}%",
+                    (config.formation_width_ratio * 100.0).round() as i32
+                )
+            }
             _ => {
                 if self.bool_value(config).unwrap_or(false) {
                     "ON".to_string()
@@ -179,6 +201,8 @@ impl SettingItem {
             Self::Autostart => config.autostart,
             Self::Portal => config.portal,
             Self::Shell => config.shell,
+            Self::FormationInCycle => config.formation_in_cycle,
+            Self::FormationFocusKey => config.formation_focus_key,
             _ => return None,
         })
     }
@@ -200,6 +224,8 @@ impl SettingItem {
             Self::Autostart => config.autostart = value,
             Self::Portal => config.portal = value,
             Self::Shell => config.shell = value,
+            Self::FormationInCycle => config.formation_in_cycle = value,
+            Self::FormationFocusKey => config.formation_focus_key = value,
             _ => {}
         }
     }
@@ -213,6 +239,7 @@ impl SettingItem {
             Self::Workspaces => config.workspaces.to_string(),
             Self::DefaultLayout => format!("{:?}", config.default_layout.name()),
             Self::Backend => format!("{:?}", config.backend.name()),
+            Self::FormationWidthRatio => format!("{}", config.formation_width_ratio),
             _ => self.bool_value(config).unwrap_or(false).to_string(),
         }
     }
@@ -247,6 +274,12 @@ impl SettingItem {
                     config.backend,
                     direction,
                 );
+            }
+            Self::FormationWidthRatio => {
+                // 5% steps, rounded to avoid float drift in the file.
+                let next = config.formation_width_ratio + direction.signum() as f64 * 0.05;
+                config.formation_width_ratio =
+                    clamp_formation_width_ratio((next * 100.0).round() / 100.0);
             }
             _ => {
                 if let Some(value) = self.bool_value(config) {
@@ -461,6 +494,10 @@ mod tests {
         config.bar_height = 128;
         assert!(!SettingItem::BarHeight.adjust(&mut config, 1));
         assert_eq!(config.bar_height, 128);
+        assert!(SettingItem::FormationWidthRatio.adjust(&mut config, 1));
+        assert_eq!(config.formation_width_ratio, 0.55);
+        config.formation_width_ratio = 1.0;
+        assert!(!SettingItem::FormationWidthRatio.adjust(&mut config, 1));
         config.workspaces = 1;
         assert!(!SettingItem::Workspaces.adjust(&mut config, -1));
         assert_eq!(config.workspaces, 1);

@@ -22,7 +22,10 @@
 //! ```toml
 //! # ~/.config/gauge/config.toml
 //! terminal = "foot"          # terminal launched by Super+Return
-//! default_layout = "floating" # "floating" | "tiling" | "fullscreen"
+//! default_layout = "floating" # "floating" | "tiling" | "formation" | "fullscreen"
+//! formation_width_ratio = 0.5 # 連結レイアウトの1車両の幅（画面幅比 0.2..=1.0）
+//! formation_in_cycle = true  # Super+T 循環に連結を含めるか
+//! formation_focus_key = true # Super+←→ で前後の車両へフォーカス
 //! backend = "auto"           # "auto" | "winit" | "udev"
 //! workspaces = 9             # 番線の数 (1..=16 にクランプ)
 //! layout_cycle_key = true    # Super+T でレイアウト循環切替を有効にするか
@@ -65,27 +68,43 @@ pub enum LayoutMode {
     Floating,
     /// 編成: tiled windows.
     Tiling,
+    /// 連結: windows coupled in one horizontal row （編成レイアウト）,
+    /// scrolling sideways when the row exceeds the output width.
+    Formation,
     /// 特急: fullscreen / focus.
     Fullscreen,
 }
 
 impl LayoutMode {
-    pub const ALL: [Self; 3] = [Self::Floating, Self::Tiling, Self::Fullscreen];
+    pub const ALL: [Self; 4] = [
+        Self::Floating,
+        Self::Tiling,
+        Self::Formation,
+        Self::Fullscreen,
+    ];
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
             "floating" => Some(Self::Floating),
             "tiling" => Some(Self::Tiling),
+            "formation" => Some(Self::Formation),
             "fullscreen" => Some(Self::Fullscreen),
             _ => None,
         }
     }
 
     /// Next mode in the Super+T cycle:
-    /// Floating （普通） → Tiling （編成） → Fullscreen （特急） → Floating.
+    /// Floating （普通） → Tiling （編成） → Formation （連結） →
+    /// Fullscreen （特急） → Floating. With `formation_in_cycle`
+    /// false the 連結 step is skipped (leaving 連結 still works).
     pub fn next(self) -> Self {
+        self.next_in_cycle(true)
+    }
+
+    pub fn next_in_cycle(self, formation_in_cycle: bool) -> Self {
         match self {
             Self::Floating => Self::Tiling,
-            Self::Tiling => Self::Fullscreen,
+            Self::Tiling if formation_in_cycle => Self::Formation,
+            Self::Tiling | Self::Formation => Self::Fullscreen,
             Self::Fullscreen => Self::Floating,
         }
     }
@@ -95,6 +114,7 @@ impl LayoutMode {
         match self {
             Self::Floating => "floating",
             Self::Tiling => "tiling",
+            Self::Formation => "formation",
             Self::Fullscreen => "fullscreen",
         }
     }
@@ -231,6 +251,17 @@ pub fn clamp_bar_height(n: u32) -> u32 {
     n.clamp(16, 128)
 }
 
+/// Default 連結 (formation) car width as a fraction of output width.
+pub const DEFAULT_FORMATION_WIDTH_RATIO: f64 = 0.5;
+
+pub fn clamp_formation_width_ratio(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(0.2, 1.0)
+    } else {
+        DEFAULT_FORMATION_WIDTH_RATIO
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Terminal command for Super+Return. `None` = $TERMINAL, then foot,
@@ -330,6 +361,14 @@ pub struct Config {
     /// The UI lives in the shell process; disabling this only
     /// removes the keybind (the config file stays editable).
     pub settings_key: bool,
+    /// 連結 layout: width of one car as a fraction of the usable
+    /// width, clamped to 0.2..=1.0.
+    pub formation_width_ratio: f64,
+    /// Whether Super+T cycle includes 連結 (formation).
+    pub formation_in_cycle: bool,
+    /// Whether Super+Left/Right moves focus to the previous/next
+    /// window (scrolling 連結 to follow).
+    pub formation_focus_key: bool,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -394,6 +433,9 @@ impl Default for Config {
             portal: true,
             theme: Theme::default(),
             settings_key: true,
+            formation_width_ratio: DEFAULT_FORMATION_WIDTH_RATIO,
+            formation_in_cycle: true,
+            formation_focus_key: true,
         }
     }
 }
@@ -430,6 +472,9 @@ pub const CONFIG_KEYS: &[&str] = &[
     "portal",
     "theme",
     "settings_key",
+    "formation_width_ratio",
+    "formation_in_cycle",
+    "formation_focus_key",
 ];
 
 /// One problem found while reading the config file: an unknown key,
@@ -625,6 +670,9 @@ impl Config {
             format!("portal = {}", self.portal),
             format!("theme = {}", self.theme.name()),
             format!("settings_key = {}", self.settings_key),
+            format!("formation_width_ratio = {}", self.formation_width_ratio),
+            format!("formation_in_cycle = {}", self.formation_in_cycle),
+            format!("formation_focus_key = {}", self.formation_focus_key),
         ]
     }
 
@@ -706,7 +754,7 @@ impl Config {
                         line_no,
                         key,
                         value,
-                        "floating / tiling / fullscreen",
+                        "floating / tiling / formation / fullscreen",
                     )),
                 },
                 "backend" => match BackendChoice::from_str(value) {
@@ -815,6 +863,36 @@ impl Config {
                 "settings_key" => {
                     set_bool(&mut self.settings_key, &mut warnings, line_no, key, value)
                 }
+                "formation_width_ratio" => match value.parse::<f64>() {
+                    Ok(ratio) if ratio.is_finite() => {
+                        let clamped = clamp_formation_width_ratio(ratio);
+                        if clamped != ratio {
+                            warnings.push(ConfigWarning::new(
+                                line_no,
+                                format!(
+                                    "formation_width_ratio の値 {ratio} は範囲外のため {clamped} \
+                                     にクランプします（0.2..=1.0）"
+                                ),
+                            ));
+                        }
+                        self.formation_width_ratio = clamped;
+                    }
+                    _ => warnings.push(invalid_value(line_no, key, value, "0.2..=1.0 の数値")),
+                },
+                "formation_in_cycle" => set_bool(
+                    &mut self.formation_in_cycle,
+                    &mut warnings,
+                    line_no,
+                    key,
+                    value,
+                ),
+                "formation_focus_key" => set_bool(
+                    &mut self.formation_focus_key,
+                    &mut warnings,
+                    line_no,
+                    key,
+                    value,
+                ),
                 // CONFIG_KEYS was checked above, so this is unreachable;
                 // keep a warning instead of panicking if the two drift.
                 _ => warnings.push(ConfigWarning::new(
@@ -919,6 +997,9 @@ mod tests {
         assert_eq!(config.lock_command, DEFAULT_LOCK_COMMAND);
         assert_eq!(config.theme, Theme::Led);
         assert!(config.settings_key);
+        assert_eq!(config.formation_width_ratio, DEFAULT_FORMATION_WIDTH_RATIO);
+        assert!(config.formation_in_cycle);
+        assert!(config.formation_focus_key);
         assert!(config.autostart);
         assert!(config.bar_indicators);
         assert!(config.media_keys);
@@ -979,6 +1060,32 @@ mod tests {
         assert!(!config.settings_key);
         config.parse("settings_key = true\n");
         assert!(config.settings_key);
+    }
+
+    #[test]
+    fn parses_formation_keys_and_cycle() {
+        let mut config = Config::default();
+        config.parse(
+            "default_layout = \"formation\"\nformation_width_ratio = 0.75\nformation_in_cycle = false\nformation_focus_key = false\n",
+        );
+        assert_eq!(config.default_layout, LayoutMode::Formation);
+        assert_eq!(config.formation_width_ratio, 0.75);
+        assert!(!config.formation_in_cycle);
+        assert!(!config.formation_focus_key);
+        config.parse("formation_width_ratio = 9\n");
+        assert_eq!(config.formation_width_ratio, 1.0);
+        config.parse("formation_width_ratio = wide\n");
+        assert_eq!(config.formation_width_ratio, 1.0);
+        assert_eq!(LayoutMode::Tiling.next(), LayoutMode::Formation);
+        assert_eq!(LayoutMode::Formation.next(), LayoutMode::Fullscreen);
+        assert_eq!(
+            LayoutMode::Tiling.next_in_cycle(false),
+            LayoutMode::Fullscreen
+        );
+        assert_eq!(
+            LayoutMode::Formation.next_in_cycle(false),
+            LayoutMode::Fullscreen
+        );
     }
 
     #[test]
@@ -1376,7 +1483,8 @@ mod tests {
     #[test]
     fn layout_mode_cycles() {
         assert_eq!(LayoutMode::Floating.next(), LayoutMode::Tiling);
-        assert_eq!(LayoutMode::Tiling.next(), LayoutMode::Fullscreen);
+        assert_eq!(LayoutMode::Tiling.next(), LayoutMode::Formation);
+        assert_eq!(LayoutMode::Formation.next(), LayoutMode::Fullscreen);
         assert_eq!(LayoutMode::Fullscreen.next(), LayoutMode::Floating);
     }
 }
