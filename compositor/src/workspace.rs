@@ -24,6 +24,15 @@
 //! while tiling/fullscreen keep their tiled size as their initial
 //! floating geometry.
 //!
+//! Motion （動き）: when animations are enabled (config `animations`
+//! / `animation_ms`), 連結 scrolling eases to its target instead of
+//! jumping, switching to this 番線 slides the windows in from the
+//! side, and layout switches / window open-close interpolate window
+//! *positions* (sizes apply immediately, so clients never see a
+//! stream of resizes). See `crate::animation`. The compositor
+//! advances tweens once per frame via [`Workspace::tick_animations`];
+//! with animations off everything is exactly as before.
+//!
 //! Both xdg-shell (Wayland) and X11 (XWayland) windows live here as
 //! Smithay [`Window`]s and share the layout logic; only the configure
 //! mechanism differs (xdg configure vs. X11 configure). X11
@@ -31,17 +40,52 @@
 //! they are mapped at the position the client asked for, are not
 //! tiled/fullscreened, and never take keyboard focus from us.
 
+use std::time::{Duration, Instant};
+
 use smithay::{
     desktop::{Space, Window},
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::seat::WaylandFocus,
 };
 
+use crate::animation::Tween;
 use crate::config::LayoutMode;
+
+/// Position interpolation for one window (layout switch, open,
+/// close): eases from the captured location to the layout target.
+struct LocTween {
+    window: Window,
+    from: Point<i32, Logical>,
+    to: Point<i32, Logical>,
+    start: Instant,
+    duration: Duration,
+}
+
+impl LocTween {
+    fn value(&self, now: Instant) -> Point<i32, Logical> {
+        let x = Tween::new(
+            self.from.x as f64,
+            self.to.x as f64,
+            self.start,
+            self.duration,
+        );
+        let y = Tween::new(
+            self.from.y as f64,
+            self.to.y as f64,
+            self.start,
+            self.duration,
+        );
+        (x.value(now).round() as i32, y.value(now).round() as i32).into()
+    }
+
+    fn done(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.start) >= self.duration
+    }
+}
 
 /// The wl_surface backing a window, if it has one yet. X11 windows
 /// only get their wl_surface once XWayland associates the two, which
@@ -196,10 +240,28 @@ pub struct Workspace {
     restore_floating: bool,
     /// 連結 car width ratio (config `formation_width_ratio`).
     formation_ratio: f64,
-    /// 連結 horizontal scroll offset in px.
+    /// 連結 horizontal scroll offset in px (the target; the
+    /// displayed offset eases towards it when animating).
     formation_scroll: i32,
     /// Index of the car the scroll follows (focused / newest).
     formation_focus: usize,
+    /// Config `animations`: animate scroll / slide / positions.
+    animations: bool,
+    /// Config `animation_ms`: tween duration (0 = instant).
+    animation_ms: u32,
+    /// Displayed 連結 scroll offset (eases to `formation_scroll`).
+    scroll_display: f64,
+    scroll_tween: Option<Tween>,
+    /// 転線 slide-in offset in px (eases to 0), added to every
+    /// managed window's displayed x.
+    slide_display: f64,
+    slide_tween: Option<Tween>,
+    /// Per-window position interpolation in flight.
+    loc_tweens: Vec<LocTween>,
+    /// Layout target location per managed window (without slide /
+    /// scroll-display offsets), recorded by `apply_layout` so
+    /// `tick_animations` can reposition without re-arranging.
+    target_locs: Vec<(Window, Point<i32, Logical>)>,
 }
 
 impl Workspace {
@@ -217,6 +279,14 @@ impl Workspace {
             formation_ratio: crate::config::DEFAULT_FORMATION_WIDTH_RATIO,
             formation_scroll: 0,
             formation_focus: 0,
+            animations: true,
+            animation_ms: crate::config::DEFAULT_ANIMATION_MS,
+            scroll_display: 0.0,
+            scroll_tween: None,
+            slide_display: 0.0,
+            slide_tween: None,
+            loc_tweens: Vec::new(),
+            target_locs: Vec::new(),
         }
     }
 
@@ -291,7 +361,15 @@ impl Workspace {
     pub fn set_area(&mut self, area: Rectangle<i32, Logical>) {
         if self.area != Some(area) {
             self.area = Some(area);
+            // A resize invalidates in-flight motion; snap to the
+            // new geometry instead of easing across it.
+            self.loc_tweens.clear();
+            self.slide_tween = None;
+            self.slide_display = 0.0;
             self.apply_layout();
+            self.scroll_tween = None;
+            self.scroll_display = self.formation_scroll as f64;
+            self.reposition();
         }
     }
 
@@ -301,6 +379,179 @@ impl Workspace {
 
     pub fn set_formation_ratio(&mut self, ratio: f64) {
         self.formation_ratio = crate::config::clamp_formation_width_ratio(ratio);
+    }
+
+    /// Config `animations` / `animation_ms`, set once at startup.
+    pub fn set_animations(&mut self, enabled: bool, animation_ms: u32) {
+        self.animations = enabled;
+        self.animation_ms = crate::config::clamp_animation_ms(animation_ms);
+    }
+
+    /// Tween duration, or `None` when motion is instant
+    /// (animations off or `animation_ms = 0`).
+    fn anim_duration(&self) -> Option<Duration> {
+        (self.animations && self.animation_ms > 0)
+            .then(|| Duration::from_millis(self.animation_ms as u64))
+    }
+
+    /// Whether any tween is in flight.
+    pub fn animating(&self) -> bool {
+        self.scroll_tween.is_some() || self.slide_tween.is_some() || !self.loc_tweens.is_empty()
+    }
+
+    /// Displayed location for a window whose layout target is
+    /// `target`: position tween if one is running, else the target
+    /// shifted by the not-yet-settled 連結 scroll, plus the 転線
+    /// slide offset either way.
+    fn displayed_loc(
+        &self,
+        window: &Window,
+        target: Point<i32, Logical>,
+        now: Instant,
+    ) -> Point<i32, Logical> {
+        let base = match self.loc_tweens.iter().find(|t| &t.window == window) {
+            Some(tween) => tween.value(now),
+            None if self.layout == LayoutMode::Formation => {
+                let delta = self.formation_scroll as f64 - self.scroll_display;
+                (target.x + delta.round() as i32, target.y).into()
+            }
+            None => target,
+        };
+        (base.x + self.slide_display.round() as i32, base.y).into()
+    }
+
+    /// Record `target` as the window's layout location and map it
+    /// at its displayed (possibly mid-animation) location.
+    fn map_displayed(&mut self, window: &Window, target: Point<i32, Logical>) {
+        if let Some(entry) = self.target_locs.iter_mut().find(|(w, _)| w == window) {
+            entry.1 = target;
+        } else {
+            self.target_locs.push((window.clone(), target));
+        }
+        let loc = self.displayed_loc(window, target, Instant::now());
+        self.space.map_element(window.clone(), loc, false);
+    }
+
+    /// Re-map every managed window at its current displayed
+    /// location. Only mapped windows move; hidden （特急） windows
+    /// stay hidden. Override-redirect windows are not touched.
+    fn reposition(&mut self) {
+        let now = Instant::now();
+        let targets = self.target_locs.clone();
+        for (window, target) in targets {
+            if self.space.element_location(&window).is_some() {
+                let loc = self.displayed_loc(&window, target, now);
+                self.space.map_element(window, loc, false);
+            }
+        }
+        // Keep X11 menus/tooltips above the moved windows.
+        let ors: Vec<_> = self
+            .override_redirect
+            .iter()
+            .filter_map(|w| self.space.element_location(w).map(|loc| (w.clone(), loc)))
+            .collect();
+        for (window, loc) in ors {
+            self.space.map_element(window, loc, true);
+        }
+    }
+
+    /// Advance all tweens to `now`, repositioning windows while
+    /// anything moves. Returns true while an animation is still
+    /// in flight. Called once per frame by the compositor; a
+    /// no-op (and no repositioning) when nothing is animating,
+    /// so idle frames cost nothing here.
+    pub fn tick_animations(&mut self, now: Instant) -> bool {
+        if !self.animating() {
+            return false;
+        }
+        if let Some(tween) = self.scroll_tween {
+            self.scroll_display = tween.value(now);
+            if tween.done(now) {
+                self.scroll_display = tween.target();
+                self.scroll_tween = None;
+            }
+        }
+        if let Some(tween) = self.slide_tween {
+            self.slide_display = tween.value(now);
+            if tween.done(now) {
+                self.slide_display = 0.0;
+                self.slide_tween = None;
+            }
+        }
+        self.loc_tweens.retain(|tween| !tween.done(now));
+        self.reposition();
+        self.animating()
+    }
+
+    /// 転線 slide-in: windows arrive from the side the train is
+    /// heading to (`direction` +1 = higher 番線， in from the
+    /// right; -1 = in from the left) and settle into place.
+    /// Call before `apply_layout` on switch so the first frame
+    /// already carries the offset.
+    pub fn start_slide(&mut self, direction: i32) {
+        let Some(duration) = self.anim_duration() else {
+            return;
+        };
+        let Some(area) = self.output_geometry() else {
+            return;
+        };
+        let from = direction.signum() as f64 * area.size.w as f64 * 0.35;
+        if from == 0.0 {
+            return;
+        }
+        self.slide_display = from;
+        self.slide_tween = Some(Tween::new(from, 0.0, Instant::now(), duration));
+    }
+
+    /// Capture displayed locations, for position interpolation
+    /// across a layout change / open / close.
+    fn capture_locs(&self) -> Vec<(Window, Point<i32, Logical>)> {
+        self.windows
+            .iter()
+            .filter_map(|w| self.space.element_location(w).map(|loc| (w.clone(), loc)))
+            .collect()
+    }
+
+    /// Start position tweens from `before` locations to the
+    /// current layout targets. Windows without a captured
+    /// location (newly shown) arrive from `arrival_offset` away
+    /// from their target. No-op when animations are off.
+    fn animate_from(
+        &mut self,
+        before: &[(Window, Point<i32, Logical>)],
+        arrival_offset: Point<i32, Logical>,
+    ) {
+        let Some(duration) = self.anim_duration() else {
+            return;
+        };
+        let now = Instant::now();
+        let targets = self.target_locs.clone();
+        for (window, target) in targets {
+            if self.space.element_location(&window).is_none() {
+                continue; // hidden （特急）: nothing to slide
+            }
+            let from = before
+                .iter()
+                .find(|(w, _)| *w == window)
+                .map(|(_, loc)| *loc)
+                .unwrap_or_else(|| {
+                    (target.x + arrival_offset.x, target.y + arrival_offset.y).into()
+                });
+            // `from` was a displayed location; strip the slide
+            // offset so displayed_loc does not add it twice.
+            let from = (from.x - self.slide_display.round() as i32, from.y).into();
+            self.loc_tweens.retain(|t| t.window != window);
+            if from != target {
+                self.loc_tweens.push(LocTween {
+                    window,
+                    from,
+                    to: target,
+                    start: now,
+                    duration,
+                });
+            }
+        }
+        self.reposition();
     }
 
     /// Scroll 連結 so `window`'s car is fully visible and re-arrange.
@@ -357,13 +608,20 @@ impl Workspace {
     /// Add a window to this workspace and arrange. In fullscreen mode
     /// the new window becomes the fullscreen target so it is visible.
     pub fn add_window(&mut self, window: Window) {
+        let before = self.capture_locs();
         if self.layout == LayoutMode::Fullscreen {
             self.fullscreen_target = Some(window.clone());
         }
         self.windows.push(window);
-        // 連結: the new car joins the end and scrolls into view.
+        // 連結: the new car joins the end and scrolls into view
+        // (the scroll itself eases when animations are on).
         self.formation_focus = self.windows.len() - 1;
         self.apply_layout();
+        if self.layout != LayoutMode::Formation {
+            // Existing windows glide to their new slots; the new
+            // one arrives from the right, like a train pulling in.
+            self.animate_from(&before, (64, 0).into());
+        }
     }
 
     /// Map an X11 override-redirect window at the position the client
@@ -387,6 +645,7 @@ impl Workspace {
 
     /// Remove a window (moved to another 番線 or destroyed).
     pub fn remove_window(&mut self, window: &Window) -> Option<Window> {
+        let before = self.capture_locs();
         let pos = self.windows.iter().position(|w| w == window)?;
         let window = self.windows.remove(pos);
         self.space.unmap_elem(&window);
@@ -397,12 +656,19 @@ impl Workspace {
             self.fullscreen_target = None;
         }
         self.saved_geometry.retain(|(w, _)| w != &window);
+        self.loc_tweens.retain(|t| t.window != window);
+        self.target_locs.retain(|(w, _)| w != &window);
         // 連結: remaining cars close the gap (apply_layout clamps
         // the scroll); keep the followed index in range.
         self.formation_focus = self
             .formation_focus
             .min(self.windows.len().saturating_sub(1));
         self.apply_layout();
+        if self.layout != LayoutMode::Formation {
+            // Remaining windows glide together to close the gap.
+            // (連結 closes its gap via the eased scroll instead.)
+            self.animate_from(&before, (0, 0).into());
+        }
         Some(window)
     }
 
@@ -448,6 +714,7 @@ impl Workspace {
         if self.layout == layout {
             return;
         }
+        let before = self.capture_locs();
         if self.layout == LayoutMode::Floating {
             self.save_floating_geometry();
         }
@@ -456,6 +723,16 @@ impl Workspace {
         }
         self.layout = layout;
         self.apply_layout();
+        if layout == LayoutMode::Formation {
+            // Position tweens carry the motion into 連結， so the
+            // scroll itself starts settled (later focus scrolls
+            // still ease).
+            self.scroll_tween = None;
+            self.scroll_display = self.formation_scroll as f64;
+        }
+        // Windows glide from where they were to their new slots;
+        // newly shown ones （特急から戻った車両など) rise into place.
+        self.animate_from(&before, (0, 48).into());
     }
 
     /// Arrange windows according to the current layout mode.
@@ -475,13 +752,13 @@ impl Workspace {
             LayoutMode::Floating => self.apply_floating(),
             LayoutMode::Tiling => {
                 let rects = tile_rects(self.windows.len(), area);
-                for (window, rect) in self.windows.iter().zip(rects) {
-                    self.space.map_element(window.clone(), rect.loc, false);
+                for (window, rect) in self.windows.clone().iter().zip(rects) {
+                    self.map_displayed(window, rect.loc);
                     configure(window, Some(rect), false, true);
                 }
             }
             LayoutMode::Formation => {
-                self.formation_scroll = formation_scroll_for(
+                let target_scroll = formation_scroll_for(
                     self.formation_focus
                         .min(self.windows.len().saturating_sub(1)),
                     self.windows.len(),
@@ -489,14 +766,34 @@ impl Workspace {
                     self.formation_ratio,
                     self.formation_scroll,
                 );
+                if target_scroll != self.formation_scroll {
+                    // Ease the row to the new scroll offset; a
+                    // retarget mid-flight continues from wherever
+                    // the row currently is.
+                    match self.anim_duration() {
+                        Some(duration) => {
+                            self.scroll_tween = Some(Tween::new(
+                                self.scroll_display,
+                                target_scroll as f64,
+                                Instant::now(),
+                                duration,
+                            ));
+                        }
+                        None => {
+                            self.scroll_tween = None;
+                            self.scroll_display = target_scroll as f64;
+                        }
+                    }
+                    self.formation_scroll = target_scroll;
+                }
                 let rects = formation_rects(
                     self.windows.len(),
                     area,
                     self.formation_ratio,
                     self.formation_scroll,
                 );
-                for (window, rect) in self.windows.iter().zip(rects) {
-                    self.space.map_element(window.clone(), rect.loc, false);
+                for (window, rect) in self.windows.clone().iter().zip(rects) {
+                    self.map_displayed(window, rect.loc);
                     configure(window, Some(rect), false, true);
                 }
             }
@@ -507,12 +804,14 @@ impl Workspace {
                     .filter(|w| self.windows.contains(w))
                     .or_else(|| self.windows.last().cloned());
                 self.fullscreen_target = target.clone();
-                for window in &self.windows {
+                for window in &self.windows.clone() {
                     if Some(window) == target.as_ref() {
-                        self.space.map_element(window.clone(), area.loc, false);
+                        self.map_displayed(window, area.loc);
                         configure(window, Some(area), true, false);
                     } else {
                         self.space.unmap_elem(window);
+                        self.target_locs.retain(|(w, _)| w != window);
+                        self.loc_tweens.retain(|t| &t.window != window);
                         configure(window, None, false, false);
                     }
                 }
@@ -532,7 +831,7 @@ impl Workspace {
 
     fn apply_floating(&mut self) {
         let restore = std::mem::take(&mut self.restore_floating);
-        for window in &self.windows {
+        for window in &self.windows.clone() {
             let mapped_loc = self.space.element_location(window);
             if restore {
                 // Coming back from tiling/fullscreen: restore the
@@ -540,7 +839,7 @@ impl Workspace {
                 let geo = self.saved(window).unwrap_or_else(|| {
                     Rectangle::new(mapped_loc.unwrap_or_default(), window.geometry().size)
                 });
-                self.space.map_element(window.clone(), geo.loc, false);
+                self.map_displayed(window, geo.loc);
                 configure(window, Some(geo), false, false);
             } else if mapped_loc.is_none() {
                 // New or previously hidden window: place at its saved
@@ -553,7 +852,7 @@ impl Workspace {
                 let loc = saved
                     .map(|g| g.loc)
                     .unwrap_or_else(|| self.area.map(|a| a.loc).unwrap_or_default());
-                self.space.map_element(window.clone(), loc, false);
+                self.map_displayed(window, loc);
                 let rect = match saved {
                     Some(geo) => Some(geo),
                     None if window.x11_surface().is_some() => {
@@ -564,7 +863,21 @@ impl Workspace {
                 };
                 configure(window, rect, false, false);
             } else {
-                // Already placed: only clear tiling/fullscreen states.
+                // Already placed: only clear tiling/fullscreen
+                // states. Refresh the recorded target (the user
+                // may have dragged it) without moving it: the
+                // target is the displayed location minus any
+                // slide offset still settling.
+                let target = (
+                    mapped_loc.unwrap().x - self.slide_display.round() as i32,
+                    mapped_loc.unwrap().y,
+                )
+                    .into();
+                if let Some(entry) = self.target_locs.iter_mut().find(|(w, _)| w == window) {
+                    entry.1 = target;
+                } else {
+                    self.target_locs.push((window.clone(), target));
+                }
                 configure(window, None, false, false);
             }
         }
@@ -709,6 +1022,38 @@ mod tests {
         assert_eq!(formation_scroll_for(1, 2, 1280, 0.5, 500), 0);
         // Closing cars clamps a stale scroll.
         assert_eq!(formation_scroll_for(1, 2, 1280, 0.5, 1280), 0);
+    }
+
+    #[test]
+    fn slide_animation_settles_and_can_be_disabled() {
+        let mut ws = Workspace::new(LayoutMode::Floating);
+        ws.set_area(area(1280, 720));
+        assert!(!ws.animating());
+        // Idle tick is a no-op.
+        assert!(!ws.tick_animations(Instant::now()));
+
+        ws.start_slide(1);
+        assert!(ws.animating());
+        assert!(ws.slide_display > 0.0);
+        // Still moving shortly after, settled after the duration.
+        assert!(ws.tick_animations(Instant::now()));
+        let later = Instant::now() + Duration::from_millis(500);
+        assert!(!ws.tick_animations(later));
+        assert_eq!(ws.slide_display, 0.0);
+
+        // Other direction slides in from the left.
+        ws.start_slide(-1);
+        assert!(ws.slide_display < 0.0);
+        assert!(!ws.tick_animations(Instant::now() + Duration::from_millis(500)));
+
+        // animations = false and animation_ms = 0 are both instant.
+        ws.set_animations(false, 220);
+        ws.start_slide(1);
+        assert!(!ws.animating());
+        assert_eq!(ws.slide_display, 0.0);
+        ws.set_animations(true, 0);
+        ws.start_slide(1);
+        assert!(!ws.animating());
     }
 
     #[test]

@@ -232,6 +232,7 @@ impl Compositor {
             .map(|_| {
                 let mut ws = Workspace::new(config.default_layout);
                 ws.set_formation_ratio(config.formation_width_ratio);
+                ws.set_animations(config.animations, config.animation_ms);
                 ws
             })
             .collect();
@@ -961,7 +962,10 @@ impl Compositor {
                 toplevel.send_pending_configure();
             }
         }
+        let direction = (index as i32 - self.current_workspace as i32).signum();
         self.current_workspace = index;
+        // 転線: the new 番線 slides in from the direction of travel.
+        self.workspace_mut().start_slide(direction);
         self.workspace_mut().apply_layout();
         let target = self
             .workspace()
@@ -1077,10 +1081,17 @@ impl Compositor {
             self.window_ids.retain(|(window, _)| window.alive());
         }
         let mut current_changed = false;
+        let now = std::time::Instant::now();
         for (index, workspace) in self.workspaces.iter_mut().enumerate() {
             if workspace.retain_alive() && index == self.current_workspace {
                 current_changed = true;
             }
+            // 動き: advance tweens (連結 scroll, 転線 slide,
+            // position interpolation). Both backends present a
+            // frame every vblank/redraw and call refresh right
+            // after, so this paces animation to the display
+            // without extra timers; idle workspaces do nothing.
+            workspace.tick_animations(now);
             workspace.space.refresh();
         }
         if current_changed {

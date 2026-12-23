@@ -15,6 +15,7 @@
 
 #![allow(irrefutable_let_patterns)]
 
+mod animation;
 mod autostart;
 mod backend;
 mod config;
@@ -67,6 +68,8 @@ Super+T cycle layout floating/tiling/formation/fullscreen
 (config: layout_cycle_key, formation_in_cycle),
 Super+Left/Right focus previous/next window, scrolling 連結
 (config: formation_focus_key, formation_width_ratio),
+window motion: 連結 scroll / workspace slide / layout glide
+(config: animations, animation_ms),
 Super+D toggle launcher (config: launcher_key),
 Super+O toggle overview (config: overview_key),
 Super+, toggle settings / 運転台 (config: settings_key),

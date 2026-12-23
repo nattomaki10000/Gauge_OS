@@ -22,8 +22,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    BarPosition, Config, LayoutMode, Theme, clamp_bar_height, clamp_formation_width_ratio,
-    clamp_workspaces,
+    BarPosition, Config, LayoutMode, Theme, clamp_animation_ms, clamp_bar_height,
+    clamp_formation_width_ratio, clamp_workspaces,
 };
 
 /// One editable row in the 運転台.
@@ -53,6 +53,8 @@ pub enum SettingItem {
     FormationWidthRatio,
     FormationInCycle,
     FormationFocusKey,
+    Animations,
+    AnimationMs,
 }
 
 /// Every row, in display order: appearance first, then the
@@ -82,6 +84,8 @@ pub const SETTING_ITEMS: &[SettingItem] = &[
     SettingItem::FormationWidthRatio,
     SettingItem::FormationInCycle,
     SettingItem::FormationFocusKey,
+    SettingItem::Animations,
+    SettingItem::AnimationMs,
 ];
 
 impl SettingItem {
@@ -112,6 +116,8 @@ impl SettingItem {
             Self::FormationWidthRatio => "formation_width_ratio",
             Self::FormationInCycle => "formation_in_cycle",
             Self::FormationFocusKey => "formation_focus_key",
+            Self::Animations => "animations",
+            Self::AnimationMs => "animation_ms",
         }
     }
 
@@ -142,6 +148,8 @@ impl SettingItem {
             Self::FormationWidthRatio => "連結の1車両の幅",
             Self::FormationInCycle => "Super+T 循環に連結を含める",
             Self::FormationFocusKey => "Super+←→ 車両フォーカス移動",
+            Self::Animations => "動き（スクロール・転線・切替）",
+            Self::AnimationMs => "動きの長さ",
         }
     }
 
@@ -174,6 +182,7 @@ impl SettingItem {
                     (config.formation_width_ratio * 100.0).round() as i32
                 )
             }
+            Self::AnimationMs => format!("{} ms", config.animation_ms),
             _ => {
                 if self.bool_value(config).unwrap_or(false) {
                     "ON".to_string()
@@ -203,6 +212,7 @@ impl SettingItem {
             Self::Shell => config.shell,
             Self::FormationInCycle => config.formation_in_cycle,
             Self::FormationFocusKey => config.formation_focus_key,
+            Self::Animations => config.animations,
             _ => return None,
         })
     }
@@ -226,6 +236,7 @@ impl SettingItem {
             Self::Shell => config.shell = value,
             Self::FormationInCycle => config.formation_in_cycle = value,
             Self::FormationFocusKey => config.formation_focus_key = value,
+            Self::Animations => config.animations = value,
             _ => {}
         }
     }
@@ -240,6 +251,7 @@ impl SettingItem {
             Self::DefaultLayout => format!("{:?}", config.default_layout.name()),
             Self::Backend => format!("{:?}", config.backend.name()),
             Self::FormationWidthRatio => format!("{}", config.formation_width_ratio),
+            Self::AnimationMs => config.animation_ms.to_string(),
             _ => self.bool_value(config).unwrap_or(false).to_string(),
         }
     }
@@ -280,6 +292,11 @@ impl SettingItem {
                 let next = config.formation_width_ratio + direction.signum() as f64 * 0.05;
                 config.formation_width_ratio =
                     clamp_formation_width_ratio((next * 100.0).round() / 100.0);
+            }
+            Self::AnimationMs => {
+                // 20 ms steps, clamped to 0..=1000.
+                let next = config.animation_ms as i32 + direction.signum() * 20;
+                config.animation_ms = clamp_animation_ms(next.max(0) as u32);
             }
             _ => {
                 if let Some(value) = self.bool_value(config) {
@@ -501,6 +518,17 @@ mod tests {
         config.workspaces = 1;
         assert!(!SettingItem::Workspaces.adjust(&mut config, -1));
         assert_eq!(config.workspaces, 1);
+        // Animations: toggle + 20 ms steps with clamping.
+        assert!(SettingItem::Animations.adjust(&mut config, 1));
+        assert!(!config.animations);
+        assert_eq!(SettingItem::Animations.value_label(&config), "OFF");
+        assert!(SettingItem::AnimationMs.adjust(&mut config, 1));
+        assert_eq!(config.animation_ms, 240);
+        assert_eq!(SettingItem::AnimationMs.value_label(&config), "240 ms");
+        config.animation_ms = 1000;
+        assert!(!SettingItem::AnimationMs.adjust(&mut config, 1));
+        config.animation_ms = 0;
+        assert!(!SettingItem::AnimationMs.adjust(&mut config, -1));
     }
 
     #[test]

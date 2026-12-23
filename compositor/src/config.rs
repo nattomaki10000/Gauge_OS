@@ -26,6 +26,8 @@
 //! formation_width_ratio = 0.5 # 連結レイアウトの1車両の幅（画面幅比 0.2..=1.0）
 //! formation_in_cycle = true  # Super+T 循環に連結を含めるか
 //! formation_focus_key = true # Super+←→ で前後の車両へフォーカス
+//! animations = true          # 連結スクロール・転線・レイアウト切替の動き
+//! animation_ms = 220         # 動きの長さ ms (0..=1000 にクランプ、0で即時)
 //! backend = "auto"           # "auto" | "winit" | "udev"
 //! workspaces = 9             # 番線の数 (1..=16 にクランプ)
 //! layout_cycle_key = true    # Super+T でレイアウト循環切替を有効にするか
@@ -262,6 +264,15 @@ pub fn clamp_formation_width_ratio(ratio: f64) -> f64 {
     }
 }
 
+/// Default animation duration in milliseconds （動きの長さ）.
+/// Short enough to feel responsive, long enough to read as a
+/// train settling into place.
+pub const DEFAULT_ANIMATION_MS: u32 = 220;
+
+pub fn clamp_animation_ms(n: u32) -> u32 {
+    n.min(1000)
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     /// Terminal command for Super+Return. `None` = $TERMINAL, then foot,
@@ -369,6 +380,15 @@ pub struct Config {
     /// Whether Super+Left/Right moves focus to the previous/next
     /// window (scrolling 連結 to follow).
     pub formation_focus_key: bool,
+    /// Whether window motion is animated: 連結 scrolling, 転線
+    /// (workspace switch) slide-in, and window position
+    /// interpolation on layout switches / window open-close.
+    /// Only positions move; sizes apply immediately. See
+    /// `crate::animation`.
+    pub animations: bool,
+    /// Animation duration in milliseconds, clamped to 0..=1000.
+    /// 0 means instant even when `animations` is on.
+    pub animation_ms: u32,
 }
 
 /// Default lock command: swaylock in Gauge colours (black
@@ -436,6 +456,8 @@ impl Default for Config {
             formation_width_ratio: DEFAULT_FORMATION_WIDTH_RATIO,
             formation_in_cycle: true,
             formation_focus_key: true,
+            animations: true,
+            animation_ms: DEFAULT_ANIMATION_MS,
         }
     }
 }
@@ -475,6 +497,8 @@ pub const CONFIG_KEYS: &[&str] = &[
     "formation_width_ratio",
     "formation_in_cycle",
     "formation_focus_key",
+    "animations",
+    "animation_ms",
 ];
 
 /// One problem found while reading the config file: an unknown key,
@@ -673,6 +697,8 @@ impl Config {
             format!("formation_width_ratio = {}", self.formation_width_ratio),
             format!("formation_in_cycle = {}", self.formation_in_cycle),
             format!("formation_focus_key = {}", self.formation_focus_key),
+            format!("animations = {}", self.animations),
+            format!("animation_ms = {}", self.animation_ms),
         ]
     }
 
@@ -893,6 +919,23 @@ impl Config {
                     key,
                     value,
                 ),
+                "animations" => set_bool(&mut self.animations, &mut warnings, line_no, key, value),
+                "animation_ms" => match value.parse::<u32>() {
+                    Ok(n) => {
+                        let clamped = clamp_animation_ms(n);
+                        if clamped != n {
+                            warnings.push(ConfigWarning::new(
+                                line_no,
+                                format!(
+                                    "animation_ms の値 {n} は範囲外のため {clamped} \
+                                     にクランプします（0..=1000）"
+                                ),
+                            ));
+                        }
+                        self.animation_ms = clamped;
+                    }
+                    _ => warnings.push(invalid_value(line_no, key, value, "0..=1000 の整数")),
+                },
                 // CONFIG_KEYS was checked above, so this is unreachable;
                 // keep a warning instead of panicking if the two drift.
                 _ => warnings.push(ConfigWarning::new(
@@ -1000,6 +1043,8 @@ mod tests {
         assert_eq!(config.formation_width_ratio, DEFAULT_FORMATION_WIDTH_RATIO);
         assert!(config.formation_in_cycle);
         assert!(config.formation_focus_key);
+        assert!(config.animations);
+        assert_eq!(config.animation_ms, DEFAULT_ANIMATION_MS);
         assert!(config.autostart);
         assert!(config.bar_indicators);
         assert!(config.media_keys);
@@ -1086,6 +1131,24 @@ mod tests {
             LayoutMode::Formation.next_in_cycle(false),
             LayoutMode::Fullscreen
         );
+    }
+
+    #[test]
+    fn parses_animation_keys() {
+        let mut config = Config::default();
+        config.parse("animations = false\nanimation_ms = 350\n");
+        assert!(!config.animations);
+        assert_eq!(config.animation_ms, 350);
+        // Out of range clamps; invalid values keep the previous one.
+        config.parse("animation_ms = 99999\n");
+        assert_eq!(config.animation_ms, 1000);
+        config.parse("animations = yes\nanimation_ms = fast\n");
+        assert!(!config.animations);
+        assert_eq!(config.animation_ms, 1000);
+        config.parse("animations = true\nanimation_ms = 0\n");
+        assert!(config.animations);
+        assert_eq!(config.animation_ms, 0);
+        assert_eq!(clamp_animation_ms(220), 220);
     }
 
     #[test]

@@ -1140,6 +1140,41 @@ greetd経由で使う場合は `/usr/local/bin/gauge-comp` も更新する
 - スクロールしない／車両が欠ける: 何両目で起きたかと画面の写真、
   起動ログの layout 行を記録する
 
+## 22. アニメーション（動き、Phase 3）
+
+連結スクロール・転線・レイアウト切替・ウィンドウ開閉が
+イージング（最初速く、止まる前に減速）で滑らかに動く。
+位置だけが補間され、サイズは即時適用される。
+
+前提: アニメーション入りの新しいアーティファクトをゲストに
+入れ、greetd経由で使う場合は `/usr/local/bin/gauge-comp` も
+更新する（`sudo install -m 755 ~/gauge-comp /usr/local/bin/gauge-comp`）
+してからログインし直す。既定で有効（`animations = true`、
+`animation_ms = 220`）。
+
+- [ ] 連結（§21）でfootを3つ以上開き、`Super+→` / `Super+←` で
+      列が一瞬で跳ばず、滑らかにスクロールして止まる
+- [ ] `Super+2` / `Super+1` の転線で、切替先のウィンドウが
+      進行方向（右／左）からスライドインして収まる
+- [ ] `Super+T` のレイアウト切替で、ウィンドウが新しい位置へ
+      滑らかに移動する（サイズはすぐ変わってよい）
+- [ ] 編成（タイル）で新しいfootを開く／閉じると、既存の
+      ウィンドウが滑らかに詰め直される
+- [ ] 運転台（Super+,）に「動き（スクロール・転線・切替）」と
+      「動きの長さ」があり、OFFや0msに変えて再起動すると
+      従来通り即時切替になる。長くする（例: 600ms）と
+      ゆっくり動く
+- [ ] アニメーション中でも入力（文字入力・クリック・転線）が
+      遅れたり固まったりしない
+
+うまくいかない場合:
+
+- 動きが無い: 古いバイナリの可能性。`~/gauge-comp --help` と
+  `/usr/local/bin/gauge-comp --help` に animations の行があるか、
+  設定 `animations` / `animation_ms` を確認する
+- カクつく／途中で止まる: 何の操作で起きたかと画面の写真
+  （動画が撮れれば動画）を記録する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -1164,6 +1199,7 @@ greetd経由で使う場合は `/usr/local/bin/gauge-comp` も更新する
 | 画面共有が始まらない／映像が出ない | §17。`guest-portal-setup.sh` の診断ブロック、`journalctl --user -u xdg-desktop-portal -u xdg-desktop-portal-wlr`、起動ログの `linux-dmabuf global` / `portal session environment` の行を記録する |
 | 音量・輝度・ネットワーク表示が出ない | §16。取れない項目は隠れる仕様（音声・バックライト無しVMではNETのみ）。`which wpctl pactl brightnessctl` と `/sys/class/net`・`/sys/class/backlight` の中身を記録する |
 | Super+Tで連結にならない／スクロールしない | §21。古いバイナリ（greetd経由は `/usr/local/bin/gauge-comp` も更新）、設定 `formation_in_cycle`、起動ログの layout 行を確認する |
+| アニメーションが動かない／カクつく | §22。古いバイナリ（greetd経由は `/usr/local/bin/gauge-comp` も更新）、設定 `animations` / `animation_ms` を確認する |
 | Super+,で運転台が開かない | §20。発車標バー（シェル）が出ているか、設定 `settings_key`、起動ログの `settings toggle` の行を確認する（外部シェルでは出ない） |
 | 再起動後にログイン画面が出ない／ログイン後すぐ戻る | §18。`Ctrl+Alt+F2` で別VTへ逃げて `journalctl -b -u greetd` を記録。戻すなら `sudo systemctl disable greetd` ＋ `sudo systemctl set-default multi-user.target` して再起動（SSHからでも可） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |

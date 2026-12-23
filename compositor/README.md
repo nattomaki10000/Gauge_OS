@@ -76,6 +76,14 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
     クライアントからの fullscreen 要求でもその番線が特急になる
   - 普通へ戻ると、タイル／全画面前の位置・サイズに復帰する
     （タイル中に開いたウィンドウはタイル時のサイズが初期値）
+  - アニメーション（動き）: 連結スクロールはイージング
+    （ease-out cubic）で滑らかに動き、転線時は進行方向から
+    スライドインし、レイアウト切替・ウィンドウ開閉では位置
+    だけを補間する（サイズは即時適用）。設定
+    `animations = false` または `animation_ms = 0`（既定220、
+    0..=1000）で即時切替に戻せる。両バックエンドが毎フレーム
+    呼ぶ refresh で進めるため追加タイマーは無く、アニメーション
+    中以外は何もしない。運転台でも変更できる（再起動後反映）
 - **layer-shell**（wlr-layer-shell）: background/bottom/top/overlay の
   順序、anchor、margin、exclusive zone を尊重する。タイル（編成）・
   全画面（特急）の配置領域は exclusive zone を除いた範囲になる。
@@ -222,7 +230,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
   - ゲスト側の確認手順は [`../VM-CHECKLIST.md`](../VM-CHECKLIST.md) §12
 - **運転台（設定画面）**: `Super+,`（カンマ）でオーバーレイ
   （overlay レイヤー、exclusive キーボードフォーカス）を開閉する。
-  安全に編集できる24項目（塗装テーマ、発車標バーの位置/高さ/
+  安全に編集できる26項目（塗装テーマ、発車標バーの位置/高さ/
   インジケーター、車内放送、番線数、初期レイアウト、バックエンド、
   各種キー・機能のON/OFF）を日本語ラベル＋キー名＋現在値で一覧表示し、
   上下/Tab・Ctrl+N/P・マウスホバーで選択、←→/Enter・値エリアの
@@ -329,7 +337,7 @@ udev/DRM バックエンドを実装し、VM で TTY 直接起動・foot 表示�
 - `-c <cmd> [args...]`: 起動時に任意のクライアントを1つ起動（省略時はターミナル）
 - 設定スタブ: `~/.config/gauge/config.toml` の `terminal`、`default_layout`
   （`floating` / `tiling` / `formation` / `fullscreen`）、`backend`、
-  `formation_width_ratio` / `formation_in_cycle` / `formation_focus_key`
+  `formation_width_ratio` / `formation_in_cycle` / `formation_focus_key`、`animations` / `animation_ms`
   （`auto` / `winit` / `udev`）、`workspaces`（番線数、デフォルト9）、
   `layout_cycle_key`（Super+T の有効/無効、デフォルト有効）、
   `shell`（バーの自動起動、デフォルト有効）、`shell_command`

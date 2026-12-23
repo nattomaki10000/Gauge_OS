@@ -41,6 +41,11 @@ linux-dmabuf 対応、ゲスト用 `guest-portal-setup.sh`）を実装し
 push 済み（commit `4ffa0c7`・Build #15 Success）だが、VM では
 portal-wlr が起動に失敗しており切り分け中。dmabuf 広告と
 portal 再起動まわりの修正をローカルで用意している（未push）。
+Phase 3 として、塗装テーマ、運転台（設定画面。Super+,）、
+連結レイアウトを実装し VM で実地確認済み。アニメーション
+（連結スクロール・転線・レイアウト切替の滑らかな動き、設定
+`animations` / `animation_ms` で選択可）はローカル実装済みで
+VM 確認待ち。
 進捗の詳細は [STATUS.md](STATUS.md)。
 
 ビルドは GitHub Actions でも行い、`gauge-comp` バイナリを
