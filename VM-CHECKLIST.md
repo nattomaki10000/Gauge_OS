@@ -66,6 +66,24 @@ df -h /
   scp gauge-comp ユーザー名@ゲストのIP:~/
   ```
 
+アーティファクト更新は `guest-update.sh` で両パスを一度に揃える
+（`~/gauge-comp` だけ差し替えると、greetd の
+`/usr/local/bin/gauge-comp` が古いまま起動して新機能が無い状態になる）。
+ホストから zip とスクリプトを送り、ゲストで1コマンド:
+
+```sh
+# ホストから（zip は Actions からダウンロードしたもの）
+scp gauge-comp.zip guest-update.sh ユーザー名@ゲストのIP:~/
+# ゲストで（SSHでもfootでも。sudo のパスワードを聞かれることがある）
+sh ~/guest-update.sh
+sh ~/guest-update.sh --check   # 確認だけ（両パスの一致・help目印）
+```
+
+候補の `--help` 検証を通らない場合は何も変更せず中止し、旧バイナリは
+`.bak-gauge` へ退避される。最後の診断ブロック（sha256 一致と
+animations / formation / settings の目印）を確認する。
+反映はログアウト→ログイン（または再起動）から。
+
 ## 6. 起動して試す
 
 ゲストのTTYで:
@@ -1175,6 +1193,102 @@ greetd経由で使う場合は `/usr/local/bin/gauge-comp` も更新する
 - カクつく／途中で止まる: 何の操作で起きたかと画面の写真
   （動画が撮れれば動画）を記録する
 
+## 23. .deb 配布（Phase 4）
+
+Actions のアーティファクトが2つになる。従来の `gauge-comp`
+（バイナリ単体、§5 の手順）と、新しい `gauge-os-deb`
+（`gauge-os_<バージョン>_amd64.deb`）。`.deb` で入れると
+`/usr/bin/gauge-comp` 一本化＋セッションファイル同梱になり、
+`~/gauge-comp` と `/usr/local/bin/gauge-comp` の両方を揃える
+手間（§5・§18・§22 の注意）が無くなる。バージョンは
+`0.1.0+build<ビルド番号>` の形で、番号が大きいほど新しい。
+
+導入（初回）も更新（2回目以降）も同じコマンド:
+
+```sh
+# ホストから（zip は Actions の gauge-os-deb アーティファクト）
+scp gauge-os-deb.zip ユーザー名@ゲストのIP:~/
+# ゲストで（SSHでもfootでも。sudo のパスワードを聞かれることがある）
+cd ~ && unzip -o gauge-os-deb.zip
+sudo apt install ./gauge-os_*.deb
+```
+
+- apt は既定で Recommends（foot / fcitx5 + Mozc / xwayland /
+  swaylock / grim / xdg-desktop-portal(-wlr) / pipewire /
+  fonts-noto-cjk など機能ごとの相方）も一緒に入れる。既に入って
+  いるものはそのまま。最小構成にしたい場合は
+  `sudo apt install --no-install-recommends ./gauge-os_*.deb`
+  （その場合、日本語入力・X11・ロック・画面共有などは相方を
+  入れるまで動かないが、コンポジタ自体は起動する）
+- 依存が解決できない・パッケージが見つからないと言われたら、
+  その apt の出力全文を記録する（依存パッケージ名の実在確認を
+  兼ねる。Ubuntu 26.04.1 ゲストでの初回確認項目）
+
+greetd（§18）で使っている場合の移行。パッケージは greetd 設定を
+書き換えないので、手動で1回だけ切り替える:
+
+```sh
+grep -n gauge-comp /etc/greetd/config.toml
+# --cmd /usr/local/bin/gauge-comp になっている行を
+# --cmd /usr/bin/gauge-comp に書き換える（agreety の場合は
+# command 行のパス）。書き換え前に退避しておくと戻しやすい:
+sudo cp -a /etc/greetd/config.toml /etc/greetd/config.toml.bak-gauge-deb
+sudo nano /etc/greetd/config.toml
+```
+
+- `/usr/share/wayland-sessions/gauge.desktop` は .deb のもの
+  （Exec=/usr/bin/gauge-comp）に置き換わる
+- **移行後は `guest-greetd-setup.sh` を再実行しない**
+  （`/usr/local/bin/gauge-comp` 版のセッションファイルと
+  `--cmd` に戻ってしまう）
+- 旧 `~/gauge-comp` と `/usr/local/bin/gauge-comp` は残しても
+  害は無いが、版の取り違えを防ぐなら削除する:
+  `rm ~/gauge-comp` / `sudo rm /usr/local/bin/gauge-comp`
+- 設定サンプルは `/usr/share/gauge/config.toml.example`、
+  portal テンプレートは `/usr/share/gauge/gauge-portals.conf` と
+  `/usr/share/gauge/xdg-desktop-portal-wlr.config`
+  （配置先は `/usr/share/doc/gauge-os/README.Debian` 参照。
+  §17 のセットアップ済みなら配置済みなので上書き不要）
+
+削除:
+
+```sh
+sudo apt remove gauge-os
+```
+
+`~/.config/gauge/config.toml` などのユーザー設定と、Recommends で
+入った相方パッケージは残る（相方も消したい場合は個別に remove）。
+greetd の `--cmd` を `/usr/bin/gauge-comp` に切り替え済みの状態で
+削除するとログインできなくなるので、先に `--cmd` を戻すか
+greetd を止める（§18 の戻し方）こと。
+
+確認:
+
+- [ ] `sudo apt install ./gauge-os_*.deb` がエラーなく終わる
+      （依存・Recommends の解決含む）
+- [ ] `which gauge-comp` が `/usr/bin/gauge-comp`、
+      `dpkg -L gauge-os` にセッションファイルと
+      `/usr/share/gauge/config.toml.example` が出る
+- [ ] `gauge-comp --check-config` が動く（設定点検の表示）
+- [ ] greetd の `--cmd` 切り替え後、再起動→ログイン画面→
+      Gauge 起動ができ、新機能（アニメーション等 §22）が
+      効いている（＝古い `/usr/local/bin` 版を掴んでいない）
+- [ ] 新しい .deb で再度 `sudo apt install ./gauge-os_*.deb`
+      すると更新される（`dpkg -l gauge-os` のバージョンが上がる）
+- [ ] `sudo apt remove gauge-os` で消え、`~/.config/gauge/` は残る
+      （確認したら入れ直してよい）
+
+うまくいかない場合:
+
+- apt が依存エラーを出す: 出力全文と `apt-cache policy <名前>` を
+  記録する。無理に `--force` 系は使わない
+- ログイン後すぐログイン画面に戻る: greetd の `--cmd` のパスと
+  `journalctl -b -u greetd` を記録する（§18 と同じ切り分け。
+  `Ctrl+Alt+F2` で別 VT へ逃げられる）
+- 新機能が効いていない: `which gauge-comp` と
+  `grep gauge-comp /etc/greetd/config.toml` で、古い
+  `/usr/local/bin/gauge-comp` を掴んでいないか確認する
+
 ## 詰まったときの切り分け
 
 | 症状 | まず疑うところ |
@@ -1201,6 +1315,7 @@ greetd経由で使う場合は `/usr/local/bin/gauge-comp` も更新する
 | Super+Tで連結にならない／スクロールしない | §21。古いバイナリ（greetd経由は `/usr/local/bin/gauge-comp` も更新）、設定 `formation_in_cycle`、起動ログの layout 行を確認する |
 | アニメーションが動かない／カクつく | §22。古いバイナリ（greetd経由は `/usr/local/bin/gauge-comp` も更新）、設定 `animations` / `animation_ms` を確認する |
 | Super+,で運転台が開かない | §20。発車標バー（シェル）が出ているか、設定 `settings_key`、起動ログの `settings toggle` の行を確認する（外部シェルでは出ない） |
+| .deb の apt install が依存エラーで止まる／新機能が効いていない | §23。apt の出力全文を記録し、`which gauge-comp` と `grep gauge-comp /etc/greetd/config.toml` で古い `/usr/local/bin/gauge-comp` を掴んでいないか確認する |
 | 再起動後にログイン画面が出ない／ログイン後すぐ戻る | §18。`Ctrl+Alt+F2` で別VTへ逃げて `journalctl -b -u greetd` を記録。戻すなら `sudo systemctl disable greetd` ＋ `sudo systemctl set-default multi-user.target` して再起動（SSHからでも可） |
 | ディスクが逼迫する | `sudo apt clean`、`sudo journalctl --vacuum-size=200M`。LVMを付けていないか（`df -h /` の容量が約15GBか） |
 | scpがつながらない | ゲストIP（`hostname -I`）とOpenSSHが入っているか。NATでもホストからは届く |
