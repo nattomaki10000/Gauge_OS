@@ -162,6 +162,7 @@ impl SettingItem {
                 Theme::Kamotsu => "貨物更新色 (kamotsu)".to_string(),
                 Theme::Sl => "蒸気機関車 (sl)".to_string(),
                 Theme::Shinkansen => "新幹線 (shinkansen)".to_string(),
+                Theme::Christmas => "クリスマス特急 (christmas)".to_string(),
             },
             Self::BarPosition => match config.bar_position {
                 BarPosition::Top => "上 (top)".to_string(),
@@ -493,7 +494,7 @@ mod tests {
         assert_eq!(config.theme, Theme::Led);
         // Cycling wraps around.
         assert!(SettingItem::Theme.adjust(&mut config, -1));
-        assert_eq!(config.theme, Theme::Shinkansen);
+        assert_eq!(config.theme, Theme::Christmas);
 
         assert!(SettingItem::Notifications.adjust(&mut config, 1));
         assert!(!config.notifications);

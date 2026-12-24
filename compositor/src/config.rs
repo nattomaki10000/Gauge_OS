@@ -213,15 +213,18 @@ pub enum Theme {
     Sl,
     /// 新幹線: white + blue.
     Shinkansen,
+    /// クリスマス特急: deep green + gold, with red alerts.
+    Christmas,
 }
 
 impl Theme {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Led,
         Self::Tokkyu,
         Self::Kamotsu,
         Self::Sl,
         Self::Shinkansen,
+        Self::Christmas,
     ];
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
@@ -230,6 +233,7 @@ impl Theme {
             "kamotsu" => Some(Self::Kamotsu),
             "sl" => Some(Self::Sl),
             "shinkansen" => Some(Self::Shinkansen),
+            "christmas" => Some(Self::Christmas),
             _ => None,
         }
     }
@@ -242,6 +246,7 @@ impl Theme {
             Self::Kamotsu => "kamotsu",
             Self::Sl => "sl",
             Self::Shinkansen => "shinkansen",
+            Self::Christmas => "christmas",
         }
     }
 }
@@ -883,7 +888,7 @@ impl Config {
                         line_no,
                         key,
                         value,
-                        "led / tokkyu / kamotsu / sl / shinkansen",
+                        "led / tokkyu / kamotsu / sl / shinkansen / christmas",
                     )),
                 },
                 "settings_key" => {
@@ -1515,6 +1520,7 @@ mod tests {
             ("kamotsu", Theme::Kamotsu),
             ("sl", Theme::Sl),
             ("shinkansen", Theme::Shinkansen),
+            ("christmas", Theme::Christmas),
         ] {
             let warnings = config.parse_with_warnings(&format!("theme = \"{value}\"\n"));
             assert!(warnings.is_empty(), "{value}: {warnings:?}");
@@ -1530,16 +1536,16 @@ mod tests {
         assert!(
             warnings[0]
                 .message
-                .contains("led / tokkyu / kamotsu / sl / shinkansen"),
+                .contains("led / tokkyu / kamotsu / sl / shinkansen / christmas"),
             "{warnings:?}"
         );
-        assert_eq!(config.theme, Theme::Shinkansen);
+        assert_eq!(config.theme, Theme::Christmas);
         // Summary (and thus --check-config) shows the theme.
         assert!(
             config
                 .summary_lines()
                 .iter()
-                .any(|line| line == "theme = shinkansen")
+                .any(|line| line == "theme = christmas")
         );
     }
 

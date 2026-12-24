@@ -175,6 +175,19 @@ impl Theme {
                 overlay: 0x9900_0000,
                 summary_low: 0xFFA8_842C,
             },
+            // クリスマス特急: deep green + gold, red for alerts.
+            Self::Christmas => Palette {
+                bg: 0xFF0B_2E1F,
+                accent: 0xFFE3_B505,
+                dim: 0xFF6E_8B6F,
+                on_accent: 0xFF2A_1A00,
+                text: 0xFFFF_F3D6,
+                alert: 0xFFE0_3A3A,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFF3D_0D12,
+                overlay: 0x990B_2E1F,
+                summary_low: 0xFFC9_8A3D,
+            },
             // 新幹線: white + blue.
             Self::Shinkansen => Palette {
                 bg: 0xFFF7_F9FA,
@@ -3979,6 +3992,7 @@ mod tests {
             Theme::Kamotsu,
             Theme::Sl,
             Theme::Shinkansen,
+            Theme::Christmas,
         ];
         for (i, theme) in themes.iter().enumerate() {
             let palette = theme.palette();
