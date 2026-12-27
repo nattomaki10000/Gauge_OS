@@ -188,6 +188,19 @@ impl Theme {
                 overlay: 0x990B_2E1F,
                 summary_low: 0xFFC9_8A3D,
             },
+            // 初日の出特急: pre-dawn indigo + sunrise orange, red alerts.
+            Self::Shogatsu => Palette {
+                bg: 0xFF14_2138,
+                accent: 0xFFFF_7A33,
+                dim: 0xFF6B_7FA3,
+                on_accent: 0xFF2B_1200,
+                text: 0xFFFF_F3E0,
+                alert: 0xFFE6_3B4E,
+                alert_text: 0xFFFF_FFFF,
+                critical_bg: 0xFF3A_1220,
+                overlay: 0x9914_2138,
+                summary_low: 0xFFD9_9A4E,
+            },
             // 新幹線: white + blue.
             Self::Shinkansen => Palette {
                 bg: 0xFFF7_F9FA,
@@ -3993,6 +4006,7 @@ mod tests {
             Theme::Sl,
             Theme::Shinkansen,
             Theme::Christmas,
+            Theme::Shogatsu,
         ];
         for (i, theme) in themes.iter().enumerate() {
             let palette = theme.palette();

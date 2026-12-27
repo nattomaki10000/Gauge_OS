@@ -215,16 +215,19 @@ pub enum Theme {
     Shinkansen,
     /// クリスマス特急: deep green + gold, with red alerts.
     Christmas,
+    /// 初日の出特急: pre-dawn indigo + sunrise vermilion-orange.
+    Shogatsu,
 }
 
 impl Theme {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Led,
         Self::Tokkyu,
         Self::Kamotsu,
         Self::Sl,
         Self::Shinkansen,
         Self::Christmas,
+        Self::Shogatsu,
     ];
     pub(crate) fn from_str(s: &str) -> Option<Self> {
         match s {
@@ -234,6 +237,7 @@ impl Theme {
             "sl" => Some(Self::Sl),
             "shinkansen" => Some(Self::Shinkansen),
             "christmas" => Some(Self::Christmas),
+            "shogatsu" => Some(Self::Shogatsu),
             _ => None,
         }
     }
@@ -247,6 +251,7 @@ impl Theme {
             Self::Sl => "sl",
             Self::Shinkansen => "shinkansen",
             Self::Christmas => "christmas",
+            Self::Shogatsu => "shogatsu",
         }
     }
 }
@@ -888,7 +893,7 @@ impl Config {
                         line_no,
                         key,
                         value,
-                        "led / tokkyu / kamotsu / sl / shinkansen / christmas",
+                        "led / tokkyu / kamotsu / sl / shinkansen / christmas / shogatsu",
                     )),
                 },
                 "settings_key" => {
@@ -1521,6 +1526,7 @@ mod tests {
             ("sl", Theme::Sl),
             ("shinkansen", Theme::Shinkansen),
             ("christmas", Theme::Christmas),
+            ("shogatsu", Theme::Shogatsu),
         ] {
             let warnings = config.parse_with_warnings(&format!("theme = \"{value}\"\n"));
             assert!(warnings.is_empty(), "{value}: {warnings:?}");
@@ -1536,7 +1542,7 @@ mod tests {
         assert!(
             warnings[0]
                 .message
-                .contains("led / tokkyu / kamotsu / sl / shinkansen / christmas"),
+                .contains("led / tokkyu / kamotsu / sl / shinkansen / christmas / shogatsu"),
             "{warnings:?}"
         );
         assert_eq!(config.theme, Theme::Christmas);
