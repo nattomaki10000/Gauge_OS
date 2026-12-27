@@ -1545,13 +1545,13 @@ mod tests {
                 .contains("led / tokkyu / kamotsu / sl / shinkansen / christmas / shogatsu"),
             "{warnings:?}"
         );
-        assert_eq!(config.theme, Theme::Christmas);
+        assert_eq!(config.theme, Theme::Shogatsu);
         // Summary (and thus --check-config) shows the theme.
         assert!(
             config
                 .summary_lines()
                 .iter()
-                .any(|line| line == "theme = christmas")
+                .any(|line| line == "theme = shogatsu")
         );
     }
 
